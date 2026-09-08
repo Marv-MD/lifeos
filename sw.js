@@ -1,8 +1,9 @@
 // LifeOS Service Worker — Offline-Betrieb
-const CACHE = 'lifeos-v5';
+const CACHE = 'lifeos-v6-daily';
 const ASSETS = [
   './',
   './index.html',
+  './experience.css',
   './manifest.json',
   './icon-192.png',
   './icon-512.png',

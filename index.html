@@ -2,11 +2,11 @@
 <html lang="de">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="LifeOS">
-<meta name="theme-color" content="#f5f3ee">
+<meta name="theme-color" content="#f7f8f2">
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="icon-180.png">
 <title>LifeOS</title>
@@ -434,6 +434,7 @@
     .mood-btn { max-width: none; }
   }
 </style>
+<link rel="stylesheet" href="experience.css">
 </head>
 <body>
 
@@ -769,7 +770,8 @@ function save() {
     setTimeout(showSaved, 250);
   } catch(e) { console.error(e); $('#saveText').textContent = 'Fehler'; }
 }
-function debouncedSave() { clearTimeout(saveTimer); saveTimer = setTimeout(save, 400); }
+function debouncedSave() { showSaving(); clearTimeout(saveTimer); saveTimer = setTimeout(save, 400); }
+window.addEventListener('pagehide',()=>{if(data){clearTimeout(saveTimer);save();}});
 function showSaving() { const p=$('#savePill'); p.classList.remove('saved'); p.classList.add('saving'); $('#saveText').textContent='Speichere…'; }
 function showSaved() { const p=$('#savePill'); p.classList.remove('saving'); p.classList.add('saved'); $('#saveText').textContent='Gespeichert'; }
 
@@ -893,7 +895,7 @@ function iconSvg(path, cls='nav-icon') {
 }
 const CHECK_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
 const CHECK_SVG_CUR = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
-const MOBILE_PRIMARY = ['today','habits','intervals','journal','finance'];
+const MOBILE_PRIMARY = ['today','habits','journal','intervals'];
 
 function renderNav() {
   $('#sidebarNav').innerHTML = NAV.map(n =>
@@ -924,6 +926,7 @@ function switchPage(page) {
   renderNav();
   $('#pageTitle').textContent = PAGE_TITLES[page];
   $('#content').scrollTo(0,0);
+  window.scrollTo(0,0);
   renderPage(page);
 }
 
@@ -950,112 +953,71 @@ function greetingText(d) {
   return DAYS_FULL[d.getDay()];
 }
 
-function renderToday() {
-  const d = viewDate || new Date();
-  const key = dkey(d);
-  const day = getDay(key, true);
-  const isToday = sameYMD(d, new Date());
-  $('#pageMeta').textContent = fmtLong(d);
-
-  // Routine + zugehörige Habits
-  const routineItems = data.routine.map(item => {
+// The daily view uses the existing day records; no data migration is needed.
+let routineSession = false;
+let dailyFeedback = '';
+function dailyItems(date) {
+  const routine = data.routine.map(item => {
     if (item.type === 'habit') {
       const h = habitById(item.habitId);
-      if (!h || h.archived) return null;
-      return { itemId:item.id, doneKey:'h:'+h.id, emoji:h.emoji, name:h.name, isHabit:true, habit:h };
+      if (!h || h.archived || !dueOnDate(h, date)) return null;
+      return { doneKey:'h:'+h.id, emoji:h.emoji, name:h.name, isHabit:true, habit:h };
     }
-    return { itemId:item.id, doneKey:'s:'+item.id, emoji:item.emoji, name:item.name, isHabit:false };
+    return { doneKey:'s:'+item.id, emoji:item.emoji, name:item.name, isHabit:false };
   }).filter(Boolean);
-
-  // Habits, die HEUTE fällig sind und NICHT in der Routine stehen
-  const routineHabitIds = new Set(data.routine.filter(r=>r.type==='habit').map(r=>r.habitId));
-  const todayHabits = activeHabits().filter(h => dueOnDate(h, d) && !routineHabitIds.has(h.id));
-
-  const routineDoneCount = routineItems.filter(i => day.done[i.doneKey]).length;
-  const habitDoneCount = todayHabits.filter(h => day.done['h:'+h.id]).length;
-
-  const moods = ['😣','😕','😐','🙂','😄'];
-  const dateNav = `
-    <div style="display:flex; align-items:center; gap:8px; margin-bottom:18px;">
-      <button class="btn btn-ghost btn-sm" id="dayPrev">←</button>
-      ${!isToday ? '<button class="btn btn-ghost btn-sm" id="dayToday">Heute</button>' : ''}
-      <button class="btn btn-ghost btn-sm" id="dayNext" ${isToday?'disabled':''}>→</button>
-    </div>`;
-
-  const html = `
-    <div class="greeting" style="margin-bottom:14px;">${greetingText(d)} 👋</div>
-    ${dateNav}
-    ${backupBanner()}
-
-    <div class="section">
-      <div class="section-head"><div class="section-title">Wie fühlst du dich?</div></div>
-      <div class="mood-row" id="moodRow">
-        ${moods.map((m,i)=>`<button class="mood-btn ${day.mood===i+1?'active':''}" data-mood="${i+1}">${m}</button>`).join('')}
-      </div>
-    </div>
-
-    <div class="section">
-      <div class="focus-card">
-        <div class="focus-label">🎯 Fokus heute</div>
-        <input type="text" id="focusInput" value="${escapeAttr(day.focus||'')}" placeholder="Die eine Sache, die heute zählt…">
-      </div>
-    </div>
-
-    <div class="section">
-      <div class="section-head">
-        <div class="section-title">☀️ Morgenroutine</div>
-        <div class="section-hint">${routineDoneCount}/${routineItems.length}</div>
-      </div>
-      <div class="card">
-        ${routineItems.length ? routineItems.map(i => checkRow(i, day)).join('') :
-          `<div class="card-pad" style="color:var(--text-3); font-size:13px;">Noch keine Routine. <span class="section-hint link" data-goto="settings">In den Einstellungen anlegen →</span></div>`}
-      </div>
-    </div>
-
-    <div class="section">
-      <div class="section-head">
-        <div class="section-title">✅ Habits heute</div>
-        <div class="section-hint">${habitDoneCount}/${todayHabits.length}</div>
-      </div>
-      <div class="card">
-        ${todayHabits.length ? todayHabits.map(h => checkRow({doneKey:'h:'+h.id, emoji:h.emoji, name:h.name, isHabit:true, habit:h}, day)).join('') :
-          `<div class="card-pad" style="color:var(--text-3); font-size:13px;">Alle fälligen Habits stecken in deiner Routine — oder leg neue an.</div>`}
-      </div>
-    </div>
-
-    <div class="section">
-      <div class="section-head"><div class="section-title">🌙 Tag abschließen</div></div>
-      <div class="card">
-        <div class="card-row" style="display:flex; align-items:center; justify-content:space-between; cursor:pointer;" id="goJournal">
-          <div>
-            <div class="card-row-label" style="color:var(--text);">Journal-Eintrag schreiben</div>
-            <div style="font-size:11px; color:var(--text-3); margin-top:2px;">${journalFilled(day)?'✓ Eintrag vorhanden — bearbeiten':'Highlight, Dankbarkeit & Reflexion'}</div>
-          </div>
-          <span style="color:var(--text-3);">→</span>
-        </div>
-      </div>
-    </div>
-  `;
-  $('#page-today').innerHTML = html;
-
-  // Events
-  $$('#moodRow .mood-btn').forEach(b => b.onclick = () => {
-    const v = +b.dataset.mood;
-    day.mood = (day.mood===v) ? null : v;
-    debouncedSave(); renderToday();
-  });
-  const fi = $('#focusInput');
-  if (fi) fi.oninput = () => { day.focus = fi.value; debouncedSave(); };
-
-  bindCheckRows($('#page-today'), key);
-
-  const prev=$('#dayPrev'), next=$('#dayNext'), tod=$('#dayToday'), gj=$('#goJournal');
-  if (prev) prev.onclick = () => { viewDate = addDays(d,-1); renderToday(); };
-  if (next) next.onclick = () => { if(!isToday){ viewDate = addDays(d,1); if(sameYMD(viewDate,new Date())) viewDate=null; renderToday(); } };
-  if (tod) tod.onclick = () => { viewDate=null; renderToday(); };
-  if (gj) gj.onclick = () => { journalDate = key; switchPage('journal'); };
-  const bn=$('#backupNow'); if(bn) bn.onclick=exportData;
-  $$('#page-today [data-goto]').forEach(el=> el.onclick=()=>switchPage(el.dataset.goto));
+  const ids = new Set(routine.map(i=>i.doneKey));
+  const habits = activeHabits().filter(h=>dueOnDate(h,date) && !ids.has('h:'+h.id))
+    .map(h=>({doneKey:'h:'+h.id,emoji:h.emoji,name:h.name,isHabit:true,habit:h}));
+  return {routine, habits};
+}
+function renderToday() {
+  const d = viewDate || new Date(), key = dkey(d), day = getDay(key,true);
+  const isToday = key === todayKey();
+  const {routine, habits} = dailyItems(d), all = [...routine,...habits];
+  const done = all.filter(i=>day.done[i.doneKey]).length;
+  const percent = all.length ? Math.round(done/all.length*100) : 0;
+  const routineDone = routine.filter(i=>day.done[i.doneKey]).length;
+  const next = routine.find(i=>!day.done[i.doneKey]);
+  const complete = all.length > 0 && done === all.length;
+  const week = Array.from({length:7},(_,i)=>addDays(weekStartMon(d),i));
+  const activeDays = week.filter(date=>{
+    const x=getDay(dkey(date));
+    return Object.values(x.done).some(Boolean) || x.mood || journalFilled(x) || (x.focus||'').trim();
+  }).length;
+  $('#pageMeta').textContent = fmtLong(d);
+  $('#page-today').innerHTML = `
+    <div class="daily-heading"><div><div class="eyebrow">DEIN TAG. DEIN TEMPO.</div><h1>${greetingText(d)}<span class="greeting-sun">✳</span></h1><p>Ein kleiner Schritt ist ein guter Anfang.</p></div><div class="date-controls"><button class="btn" id="dayPrev" aria-label="Vorheriger Tag">←</button>${!isToday?'<button class="btn" id="dayToday">Heute</button>':''}<button class="btn" id="dayNext" aria-label="Nächster Tag" ${isToday?'disabled':''}>→</button></div></div>
+    <section class="day-hero ${complete?'is-complete':''}">
+      <div class="hero-copy"><div class="eyebrow">${isToday?'HEUTE IST EINE NEUE CHANCE':'DEIN TAGESRÜCKBLICK'}</div><h2>${complete?'Das hast du dir gut getan.':done?'Du bist auf deinem Weg.':'Mach heute etwas für dich.'}</h2><p>${complete?'Deine geplanten Schritte sind geschafft. Genieß den Moment.':done?`${done} kleine Schritte geschafft. Jeder einzelne zählt.`:'Du musst nicht alles schaffen. Fang mit einer Sache an.'}</p><button class="hero-button" id="startRoutine">${next?(routineDone?'Routine fortsetzen':'Routine starten'):routine.length?'Routine ansehen':'Routine gestalten'} <span>↗</span></button></div>
+      <div class="progress-ring" style="--progress:${percent}%" role="img" aria-label="${done} von ${all.length} Schritten erledigt"><div><strong>${complete?'✓':done+'<small> / '+all.length+'</small>'}</strong><span>${complete?'Geschafft':'kleine Schritte'}</span></div></div>
+    </section>
+    <div class="week-strip"><div><strong>Deine Woche</strong><span>${activeDays} ${activeDays===1?'Tag':'Tage'} für dich</span></div><div class="week-days">${week.map((date,i)=>{const k=dkey(date),x=getDay(k),active=Object.values(x.done).some(Boolean)||x.mood||journalFilled(x)||(x.focus||'').trim();return `<button class="week-day ${k===key?'selected':''}" data-date="${k}" ${k>todayKey()?'disabled':''} aria-label="${fmtLong(date)}${active?', aktiv':''}" aria-pressed="${k===key}"><span>${['M','D','M','D','F','S','S'][i]}</span><b class="${active?'has-activity':''}">${active?'✓':date.getDate()}</b></button>`;}).join('')}</div></div>
+    <div class="daily-grid"><div class="daily-primary">
+      ${routineSession?`<section class="routine-player card"><div class="section-head"><span class="eyebrow">EIN SCHRITT NACH DEM ANDEREN</span><button class="btn btn-sm" id="closeRoutine" aria-label="Routine-Modus schließen">✕</button></div><div class="player-emoji">${next?escapeHtml(next.emoji):'🌿'}</div><h2>${next?escapeHtml(next.name):'Zeit für deinen Tag.'}</h2><p>${next?`${routineDone} von ${routine.length} erledigt. Bleib bei diesem einen Schritt.`:'Deine Morgenroutine ist geschafft. Gut gemacht.'}</p>${next?'<button class="btn btn-primary" id="completeStep">Erledigt · weiter →</button>':'<button class="btn btn-primary" id="finishRoutine">Zur Tagesübersicht</button>'}</section>`:''}
+      <section class="section"><div class="section-head"><h2 class="section-title">Dein Morgenritual</h2><span class="count-pill">${routineDone} / ${routine.length}</span></div><div class="card">${routine.length?routine.map(i=>checkRow(i,day)).join(''):'<div class="card-pad">Wie möchtest du starten? <button class="btn" data-goto="settings">Routine anlegen →</button></div>'}</div></section>
+      <section class="section"><div class="section-head"><h2 class="section-title">Raum für gute Gewohnheiten</h2><button class="text-button" data-goto="habits">Alle ansehen ↗</button></div><div class="card">${habits.length?habits.map(i=>checkRow(i,day)).join(''):'<div class="card-pad">Heute ist hier nichts mehr offen. Zeit für etwas Schönes.</div>'}</div></section>
+      <section class="journal-quick card"><div class="eyebrow">EIN MOMENT ZUM FESTHALTEN</div><h2>Was war heute schön?</h2><p>Ein Satz reicht. Auch die kleinen Dinge zählen.</p><label class="sr-only" for="quickHighlight">Dein heutiges Highlight</label><textarea id="quickHighlight" rows="3" placeholder="Heute habe ich mich gefreut über …">${escapeHtml(day.journal.highlight||'')}</textarea><button class="text-button" id="goJournal">Im Journal weiterschreiben ↗</button></section>
+    </div><aside class="daily-secondary">
+      <section class="checkin card"><div class="eyebrow">KURZ BEI DIR ANKOMMEN</div><h2>Wie geht’s dir?</h2><div class="mood-row" id="moodRow">${['😣','😕','😐','🙂','😄'].map((m,i)=>`<button class="mood-btn ${day.mood===i+1?'active':''}" data-mood="${i+1}" aria-label="${['Sehr schlecht','Nicht so gut','Neutral','Gut','Sehr gut'][i]}" aria-pressed="${day.mood===i+1}">${m}</button>`).join('')}</div><p class="mood-caption">${day.mood?['Es darf auch schwere Tage geben.','Heute darf es etwas weniger sein.','Danke fürs Einchecken.','Schön, dass es dir gut geht.','Nimm dieses Gefühl mit in den Tag.'][day.mood-1]:'Alles darf da sein.'}</p><div class="focus-divider"></div><label class="eyebrow" for="focusInput">DEIN FOKUS</label><input type="text" id="focusInput" value="${escapeAttr(day.focus||'')}" placeholder="Was zählt heute wirklich?"></section>
+      <section class="quick-links"><div class="eyebrow">DEIN LEBEN IM BLICK</div>${[{id:'body',symbol:'↗',title:'Körper & Entwicklung',sub:'Ein Update für dich'},{id:'intervals',symbol:'↻',title:'Wann war das zuletzt?',sub:'Deine Intervalle im Blick'},{id:'finance',symbol:'€',title:'Finanzen',sub:'Klarheit für deinen Monat'}].map(x=>`<button class="quick-link" data-goto="${x.id}"><span class="quick-symbol">${x.symbol}</span><span><strong>${x.title}</strong><small>${x.sub}</small></span><span>↗</span></button>`).join('')}</section>
+      <div class="gentle-note">✳<p>Regelmäßig ist besser als perfekt.<br>Schön, dass du da bist.</p></div>
+    </aside></div><div class="daily-feedback" role="status" aria-live="polite">${escapeHtml(dailyFeedback)}</div>${backupBanner()}`;
+  const changeDate = date=>{viewDate=dkey(date)===todayKey()?null:date;routineSession=false;dailyFeedback='';renderToday();};
+  $('#dayPrev').onclick=()=>changeDate(addDays(d,-1));
+  $('#dayNext').onclick=()=>{if(!isToday)changeDate(addDays(d,1));};
+  if($('#dayToday'))$('#dayToday').onclick=()=>changeDate(new Date());
+  $$('.week-day').forEach(b=>b.onclick=()=>changeDate(parseDkey(b.dataset.date)));
+  $$('#moodRow .mood-btn').forEach(b=>b.onclick=()=>{day.mood=day.mood===+b.dataset.mood?null:+b.dataset.mood;debouncedSave();renderToday();$('#moodRow [data-mood="'+b.dataset.mood+'"]').focus();});
+  $('#focusInput').oninput=e=>{day.focus=e.target.value;debouncedSave();};
+  $('#quickHighlight').oninput=e=>{day.journal.highlight=e.target.value;debouncedSave();};
+  $('#goJournal').onclick=()=>{journalDate=key;switchPage('journal');};
+  $('#startRoutine').onclick=()=>{if(!routine.length){switchPage('settings');return;}routineSession=true;renderToday();$('.routine-player').scrollIntoView({behavior:'smooth',block:'center'});($('#completeStep')||$('#finishRoutine')).focus({preventScroll:true});};
+  if($('#closeRoutine'))$('#closeRoutine').onclick=()=>{routineSession=false;renderToday();$('#startRoutine').focus();};
+  if($('#finishRoutine'))$('#finishRoutine').onclick=$('#closeRoutine').onclick;
+  if($('#completeStep'))$('#completeStep').onclick=()=>{setDone(key,next.doneKey,true);dailyFeedback='✓ '+next.name+' — ein guter Schritt für dich.';save();renderToday();($('#completeStep')||$('#finishRoutine')).focus({preventScroll:true});};
+  bindCheckRows($('#page-today'),key);
+  $$('#page-today [data-goto]').forEach(b=>b.onclick=()=>switchPage(b.dataset.goto));
+  if($('#backupNow'))$('#backupNow').onclick=exportData;
 }
 
 function checkRow(item, day) {
@@ -1068,13 +1030,13 @@ function checkRow(item, day) {
       sub = `<div class="check-sub"><span class="${met?'streak-badge':''}">${wc}/${N} diese Woche${met?' ✓':''}</span></div>`;
     } else {
       const s = habitStreak(h);
-      sub = `<div class="check-sub">${s>0?`<span class="streak-badge">🔥 ${s} Tage</span>`:'<span>Habit</span>'}</div>`;
+      sub = `<div class="check-sub">${s>0?`<span class="streak-badge">🔥 ${s} ${s===1?'Tag':'Tage'}</span>`:'<span>Habit</span>'}</div>`;
     }
   } else {
     sub = `<div class="check-sub"><span class="link-badge">Routine</span></div>`;
   }
   return `
-    <div class="check-item ${checked?'checked':''}" data-key="${item.doneKey}">
+    <div class="check-item ${checked?'checked':''}" data-key="${item.doneKey}" role="checkbox" tabindex="0" aria-checked="${checked}" aria-label="${escapeAttr(item.name)}">
       <div class="check-box">${CHECK_SVG}</div>
       <span class="check-emoji">${item.emoji||'•'}</span>
       <div class="check-main">
@@ -1085,12 +1047,15 @@ function checkRow(item, day) {
 }
 function bindCheckRows(root, dateKey) {
   $$('.check-item[data-key]', root).forEach(el => {
+    el.onkeydown = e => { if(e.key===' ' || e.key==='Enter'){e.preventDefault();el.click();} };
     el.onclick = () => {
       const k = el.dataset.key;
       const cur = isDoneOn(dateKey, k);
       setDone(dateKey, k, !cur);
       debouncedSave();
-      renderToday(); // aktualisiert Streaks & Zähler
+      dailyFeedback = cur ? 'Schritt wieder geöffnet.' : '✓ Gut gemacht. Jeder kleine Schritt zählt.';
+      renderToday();
+      $$('.check-item[data-key]').find(row=>row.dataset.key===k)?.focus({preventScroll:true});
     };
   });
 }
