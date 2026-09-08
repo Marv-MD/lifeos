@@ -181,3 +181,23 @@ button:focus-visible,[tabindex]:focus-visible,input:focus-visible,textarea:focus
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}
 }
 
+/* Interval entries: one explicit action, shared date editor, selectable symbols. */
+.interval-help {color:var(--text-2);font-size:13px;line-height:1.65;margin:8px 0 18px}
+.interval-open {border:0;background:transparent;text-align:left;color:var(--text);font-family:inherit;padding:8px 0;min-width:0}
+.interval-open .int-name {overflow-wrap:anywhere}
+.interval-record {flex-shrink:0;color:var(--accent-text);background:var(--accent-soft);gap:6px}
+.interval-record svg {width:16px;height:16px}
+.interval-feedback {font-size:13px;color:var(--accent-text);margin:10px 0}
+.interval-feedback:empty {display:none}
+.interval-record-card {display:flex;align-items:center;justify-content:space-between;gap:16px}
+.interval-record-card .interval-help {margin-bottom:0}
+.log-date-presets {display:flex;gap:8px;flex-wrap:wrap;margin:20px 0}
+#intLogDate {width:100%;min-height:48px;font-size:16px}
+.interval-error {color:var(--danger);font-size:13px;min-height:20px}
+.emoji-choices {display:grid;grid-template-columns:repeat(8,1fr);gap:6px;margin:10px 0 17px}
+.emoji-choice {display:grid;place-items:center;min-height:44px;border:1px solid var(--border);border-radius:10px;background:var(--surface-2);font-size:24px;cursor:pointer}
+.emoji-choice[aria-pressed="true"] {border:2px solid var(--accent);background:var(--accent-soft)}
+.activity-emoji-preview {font-size:30px;flex-shrink:0;width:48px;text-align:center}
+#intEmoji.custom-emoji-input {padding:10px 12px;border:1px solid var(--border-strong);border-radius:10px;font-size:16px}
+.custom-emoji-label {font-size:12px!important;color:var(--text-2)}
+@media(max-width:720px){.int-entry{padding:12px;gap:9px}.int-entry .int-dot{display:none}.int-name{font-size:14px}.int-sub{font-size:11px}.interval-record{padding:10px;font-size:12px}.interval-record-card{align-items:stretch;flex-direction:column}.hist-row{flex-wrap:wrap}.hist-row>span:first-child{min-width:150px}.emoji-choices{grid-template-columns:repeat(4,1fr)}#intModal .modal{max-height:85dvh;overflow-y:auto}}

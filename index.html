@@ -537,7 +537,7 @@
   <div class="modal">
     <h2 id="stepModalTitle">Routine-Schritt</h2>
     <div class="field">
-      <label>Emoji & Name</label>
+      <label for="intName">Name der Aktivität</label>
       <div class="emoji-name-row">
         <input type="text" class="emoji" id="stepEmoji" inputmode="text" placeholder="💧">
         <input type="text" id="stepName" placeholder="z. B. Bett machen">
@@ -554,17 +554,23 @@
 
 <!-- INTERVAL MODAL -->
 <div class="modal-overlay" id="intModal">
-  <div class="modal">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="intModalTitle">
     <h2 id="intModalTitle">Neue Aktivität</h2>
     <div class="field">
-      <label>Emoji & Name</label>
+      <label for="intName">Name der Aktivität</label>
       <div class="emoji-name-row">
-        <input type="text" class="emoji" id="intEmoji" inputmode="text" placeholder="🔁">
+        <span id="intEmojiPreview" class="activity-emoji-preview" aria-hidden="true">🔁</span>
         <input type="text" id="intName" placeholder="z. B. Auto waschen">
       </div>
     </div>
+    <div class="field">
+      <label>Symbol auswählen</label>
+      <div id="intEmojiChoices" class="emoji-choices"></div>
+      <label for="intEmoji" class="custom-emoji-label">Oder ein eigenes Emoji einfügen</label>
+      <input type="text" id="intEmoji" class="custom-emoji-input" placeholder="Emoji eingeben oder einfügen" autocomplete="off">
+    </div>
     <div class="field" id="intDateField">
-      <label>Zuletzt gemacht am (optional)</label>
+      <label for="intLastDate">Zuletzt gemacht am (optional)</label>
       <input type="date" class="date-input" id="intLastDate" style="width:100%;">
     </div>
     <div class="modal-actions">
@@ -572,6 +578,23 @@
       <button class="btn" id="intCancel">Abbrechen</button>
       <button class="btn btn-primary" id="intSave">Speichern</button>
     </div>
+  </div>
+</div>
+
+<!-- Shared completion/date editor, available directly from the interval list. -->
+<div class="modal-overlay" id="intLogModal">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="intLogTitle">
+    <div class="eyebrow" id="intLogActivity"></div>
+    <h2 id="intLogTitle">Wann hast du das gemacht?</h2>
+    <p class="interval-help">Wähle den Tag aus und speichere deinen Eintrag.</p>
+    <div class="log-date-presets">
+      <button class="btn" id="intLogToday">Heute</button>
+      <button class="btn" id="intLogYesterday">Gestern</button>
+      <button class="btn" id="intLogCustom">Anderes Datum</button>
+    </div>
+    <div class="field"><label for="intLogDate">Erledigt am</label><input type="date" class="date-input" id="intLogDate" required></div>
+    <p id="intLogError" class="interval-error" role="alert"></p>
+    <div class="modal-actions"><button class="btn" id="intLogCancel">Abbrechen</button><button class="btn btn-primary" id="intLogSave">Eintrag speichern</button></div>
   </div>
 </div>
 
@@ -996,7 +1019,6 @@ function renderToday() {
       ${routineSession?`<section class="routine-player card"><div class="section-head"><span class="eyebrow">EIN SCHRITT NACH DEM ANDEREN</span><button class="btn btn-sm" id="closeRoutine" aria-label="Routine-Modus schließen">✕</button></div><div class="player-emoji">${next?escapeHtml(next.emoji):'🌿'}</div><h2>${next?escapeHtml(next.name):'Zeit für deinen Tag.'}</h2><p>${next?`${routineDone} von ${routine.length} erledigt. Bleib bei diesem einen Schritt.`:'Deine Morgenroutine ist geschafft. Gut gemacht.'}</p>${next?'<button class="btn btn-primary" id="completeStep">Erledigt · weiter →</button>':'<button class="btn btn-primary" id="finishRoutine">Zur Tagesübersicht</button>'}</section>`:''}
       <section class="section"><div class="section-head"><h2 class="section-title">Dein Morgenritual</h2><span class="count-pill">${routineDone} / ${routine.length}</span></div><div class="card">${routine.length?routine.map(i=>checkRow(i,day)).join(''):'<div class="card-pad">Wie möchtest du starten? <button class="btn" data-goto="settings">Routine anlegen →</button></div>'}</div></section>
       <section class="section"><div class="section-head"><h2 class="section-title">Raum für gute Gewohnheiten</h2><button class="text-button" data-goto="habits">Alle ansehen ↗</button></div><div class="card">${habits.length?habits.map(i=>checkRow(i,day)).join(''):'<div class="card-pad">Heute ist hier nichts mehr offen. Zeit für etwas Schönes.</div>'}</div></section>
-      <section class="journal-quick card"><div class="eyebrow">EIN MOMENT ZUM FESTHALTEN</div><h2>Was war heute schön?</h2><p>Ein Satz reicht. Auch die kleinen Dinge zählen.</p><label class="sr-only" for="quickHighlight">Dein heutiges Highlight</label><textarea id="quickHighlight" rows="3" placeholder="Heute habe ich mich gefreut über …">${escapeHtml(day.journal.highlight||'')}</textarea><button class="text-button" id="goJournal">Im Journal weiterschreiben ↗</button></section>
     </div><aside class="daily-secondary">
       <section class="checkin card"><div class="eyebrow">KURZ BEI DIR ANKOMMEN</div><h2>Wie geht’s dir?</h2><div class="mood-row" id="moodRow">${['😣','😕','😐','🙂','😄'].map((m,i)=>`<button class="mood-btn ${day.mood===i+1?'active':''}" data-mood="${i+1}" aria-label="${['Sehr schlecht','Nicht so gut','Neutral','Gut','Sehr gut'][i]}" aria-pressed="${day.mood===i+1}">${m}</button>`).join('')}</div><p class="mood-caption">${day.mood?['Es darf auch schwere Tage geben.','Heute darf es etwas weniger sein.','Danke fürs Einchecken.','Schön, dass es dir gut geht.','Nimm dieses Gefühl mit in den Tag.'][day.mood-1]:'Alles darf da sein.'}</p><div class="focus-divider"></div><label class="eyebrow" for="focusInput">DEIN FOKUS</label><input type="text" id="focusInput" value="${escapeAttr(day.focus||'')}" placeholder="Was zählt heute wirklich?"></section>
       <section class="quick-links"><div class="eyebrow">DEIN LEBEN IM BLICK</div>${[{id:'body',symbol:'↗',title:'Körper & Entwicklung',sub:'Ein Update für dich'},{id:'intervals',symbol:'↻',title:'Wann war das zuletzt?',sub:'Deine Intervalle im Blick'},{id:'finance',symbol:'€',title:'Finanzen',sub:'Klarheit für deinen Monat'}].map(x=>`<button class="quick-link" data-goto="${x.id}"><span class="quick-symbol">${x.symbol}</span><span><strong>${x.title}</strong><small>${x.sub}</small></span><span>↗</span></button>`).join('')}</section>
@@ -1009,8 +1031,6 @@ function renderToday() {
   $$('.week-day').forEach(b=>b.onclick=()=>changeDate(parseDkey(b.dataset.date)));
   $$('#moodRow .mood-btn').forEach(b=>b.onclick=()=>{day.mood=day.mood===+b.dataset.mood?null:+b.dataset.mood;debouncedSave();renderToday();$('#moodRow [data-mood="'+b.dataset.mood+'"]').focus();});
   $('#focusInput').oninput=e=>{day.focus=e.target.value;debouncedSave();};
-  $('#quickHighlight').oninput=e=>{day.journal.highlight=e.target.value;debouncedSave();};
-  $('#goJournal').onclick=()=>{journalDate=key;switchPage('journal');};
   $('#startRoutine').onclick=()=>{if(!routine.length){switchPage('settings');return;}routineSession=true;renderToday();$('.routine-player').scrollIntoView({behavior:'smooth',block:'center'});($('#completeStep')||$('#finishRoutine')).focus({preventScroll:true});};
   if($('#closeRoutine'))$('#closeRoutine').onclick=()=>{routineSession=false;renderToday();$('#startRoutine').focus();};
   if($('#finishRoutine'))$('#finishRoutine').onclick=$('#closeRoutine').onclick;
@@ -1587,7 +1607,7 @@ function renderReview() {
     </div>
 
     <div class="section">
-      <div class="section-head"><div class="section-title">Rückblick</div><div class="section-hint">kurz halten 🙂</div></div>
+      <div class="section-head"><div class="section-title">Rückblick</div></div>
       <div class="card">
         <div class="card-row"><div class="card-row-label" style="margin-bottom:6px;">🏆 Was lief gut? (Top 3)</div>
           <textarea class="auto" data-w="wins" placeholder="Eine Zeile pro Erfolg…">${escapeHtml(w.wins)}</textarea></div>
@@ -1632,6 +1652,63 @@ function renderReview() {
 let intervalsView = 'list';   // 'list' oder activity-id
 let intSort = 'lang';         // 'lang' | 'kurz' | 'name'
 let editingIntId = null;
+let intLogTarget = null;
+let intLogOriginal = null;
+let intLogReturnFocus = null;
+let intervalFeedback = '';
+
+function validIntervalDate(key) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(key) && dkey(parseDkey(key))===key && key<=todayKey();
+}
+function openIntLog(id, original=null) {
+  const it=data.intervals.find(x=>x.id===id); if(!it) return;
+  intLogReturnFocus=document.activeElement;
+  intLogTarget=id; intLogOriginal=original;
+  $('#intLogActivity').textContent=it.emoji+' '+it.name;
+  $('#intLogTitle').textContent=original?'Datum korrigieren':'Wann hast du das gemacht?';
+  $('#intLogSave').textContent=original?'Änderung speichern':'Eintrag speichern';
+  $('#intLogDate').value=original||todayKey();
+  $('#intLogDate').max=todayKey();
+  $('#intLogError').textContent='';
+  $('#intLogModal').classList.add('show');
+  syncIntLogDate();
+  $('#intLogToday').focus();
+}
+function syncIntLogDate() {
+  const key=$('#intLogDate').value;
+  [['intLogToday',todayKey()],['intLogYesterday',dkey(addDays(new Date(),-1))]].forEach(([id,date])=>{
+    $('#'+id).classList.toggle('btn-primary',key===date);
+    $('#'+id).setAttribute('aria-pressed',String(key===date));
+  });
+  $('#intLogError').textContent='';
+}
+function closeIntLog() {
+  $('#intLogModal').classList.remove('show');
+  if(intLogReturnFocus?.isConnected) intLogReturnFocus.focus();
+  else ($('#intRecord')||$$('[data-intdone]').find(b=>b.dataset.intdone===intLogTarget))?.focus();
+}
+function saveIntLog() {
+  const key=$('#intLogDate').value;
+  const it=data.intervals.find(x=>x.id===intLogTarget); if(!it) return;
+  if(!validIntervalDate(key)) { $('#intLogError').textContent='Bitte wähle ein gültiges Datum bis einschließlich heute.'; return; }
+  if((it.log||[]).includes(key) && key!==intLogOriginal) { $('#intLogError').textContent='Für diesen Tag gibt es schon einen Eintrag. Wähle einen anderen Tag.'; return; }
+  it.log=(it.log||[]).filter(k=>k!==intLogOriginal);
+  if(!it.log.includes(key)) it.log.push(key);
+  it.log.sort();
+  intervalFeedback=it.name+' · '+fmtShort(parseDkey(key))+' — '+(intLogOriginal?'Datum geändert.':'Erledigt gespeichert.');
+  save(); renderIntervals(); closeIntLog();
+}
+const INTERVAL_EMOJIS = [['🔁','Wiederholung'],['🚗','Auto'],['🧹','Putzen'],['🧺','Wäsche'],['🛏️','Bett'],['🪴','Pflanze'],['💇','Haarschnitt'],['🦷','Zähne'],['👓','Brille'],['💊','Medikament'],['🏃','Bewegung'],['📞','Telefon'],['🐾','Haustier'],['🛒','Einkaufen'],['🔧','Reparatur'],['💧','Wasser']];
+function renderIntEmojiChoices() {
+  const current=firstEmoji($('#intEmoji').value)||'🔁';
+  $('#intEmojiPreview').textContent=current;
+  $('#intEmojiChoices').innerHTML=INTERVAL_EMOJIS.map(([emoji,label])=>`<button type="button" class="emoji-choice" aria-label="${label}" aria-pressed="${current===emoji}" data-emoji="${emoji}">${emoji}</button>`).join('');
+  $$('#intEmojiChoices button').forEach(b=>b.onclick=()=>{
+    $('#intEmoji').value=b.dataset.emoji; renderIntEmojiChoices();
+    $$('#intEmojiChoices button').find(x=>x.dataset.emoji===b.dataset.emoji)?.focus();
+  });
+}
+
 
 function daysBetween(a,b){ const A=new Date(a.getFullYear(),a.getMonth(),a.getDate()), B=new Date(b.getFullYear(),b.getMonth(),b.getDate()); return Math.round((B-A)/86400000); }
 function intLastKey(it){ if(!it.log||!it.log.length) return null; return [...it.log].sort().pop(); }
@@ -1663,23 +1740,25 @@ function intervalsList(){
   });
   const rows = items.length ? items.map(it=>{
     const d=intDaysSince(it), st=intStatus(it);
-    const sub = d==null ? `<span class="status-ok">noch nie getrackt — tippe ✓ oder wähle ein Datum</span>`
-      : `<span class="status-${st}">${humanAgo(d)} zuletzt</span>`;
+    const sub = d==null ? `<span class="status-ok">Noch kein Eintrag</span>`
+      : `<span class="status-${st}">Zuletzt ${humanAgo(d)}</span>`;
     const dot = d==null ? 'var(--border-strong)' : intStColor(st);
     return `<div class="int-entry">
       <span class="int-dot" style="background:${dot}"></span>
-      <span class="check-emoji">${it.emoji||'•'}</span>
-      <div class="int-main" data-intopen="${it.id}">
+      <span class="check-emoji">${escapeHtml(it.emoji||'•')}</span>
+      <button class="int-main interval-open" data-intopen="${it.id}" aria-label="${escapeAttr(it.name)}: Verlauf ansehen">
         <div class="int-name">${escapeHtml(it.name)}</div>
         <div class="int-sub">${sub}</div>
-      </div>
-      <button class="int-done-btn" data-intdone="${it.id}" title="Heute erledigt">${CHECK_SVG_CUR}</button>
+      </button>
+      <button class="btn interval-record" data-intdone="${it.id}" aria-label="${escapeAttr(it.name)}: Erledigt eintragen">${CHECK_SVG_CUR}<span>Eintragen</span></button>
     </div>`;
   }).join('') : `<div class="empty-state"><div class="big">🔁</div>Noch keine Aktivitäten.<br>Lege z. B. „Kontaktlinsen wechseln" an.</div>`;
 
   $('#page-intervals').innerHTML = `
     <div class="section">
-      <div class="section-head"><div class="section-title">Wiederkehrende Aktivitäten</div><div class="section-hint link" id="addIntBtn">+ Aktivität</div></div>
+      <div class="section-head"><div class="section-title">Wiederkehrende Aktivitäten</div><button class="btn btn-primary" id="addIntBtn">+ Aktivität</button></div>
+      <p class="interval-help">Mit „Eintragen“ wählst du heute, gestern oder ein beliebiges vergangenes Datum. Tippe auf eine Aktivität, um ihren Verlauf zu sehen.</p>
+      <div class="interval-feedback" role="status">${escapeHtml(intervalFeedback)}</div>
       <div class="seg" id="intSortSeg" style="margin-bottom:12px;">
         <button class="seg-btn ${intSort==='lang'?'active':''}" data-s="lang">Längste her</button>
         <button class="seg-btn ${intSort==='kurz'?'active':''}" data-s="kurz">Kürzeste her</button>
@@ -1690,15 +1769,7 @@ function intervalsList(){
   $('#addIntBtn').onclick=()=>openIntModal(null);
   $$('#intSortSeg .seg-btn').forEach(b=>b.onclick=()=>{ intSort=b.dataset.s; intervalsList(); });
   $$('#page-intervals [data-intopen]').forEach(el=>el.onclick=()=>{ intervalsView=el.dataset.intopen; renderIntervals(); $('#content').scrollTo(0,0); });
-  $$('#page-intervals [data-intdone]').forEach(b=>b.onclick=()=>addIntLog(b.dataset.intdone, todayKey()));
-}
-
-function addIntLog(id, key){
-  const it=(data.intervals||[]).find(x=>x.id===id); if(!it) return;
-  it.log=it.log||[];
-  if(!it.log.includes(key)) it.log.push(key);
-  it.log.sort();
-  save(); renderIntervals();
+  $$('#page-intervals [data-intdone]').forEach(b=>b.onclick=()=>openIntLog(b.dataset.intdone));
 }
 
 function intervalDetail(it){
@@ -1712,9 +1783,9 @@ function intervalDetail(it){
         <button class="btn btn-ghost btn-sm" id="intEdit">Bearbeiten</button>
       </div>
       <div style="display:flex; align-items:center; gap:13px; margin-bottom:16px;">
-        <span style="font-size:34px;">${it.emoji||'•'}</span>
+        <span style="font-size:34px;">${escapeHtml(it.emoji||'•')}</span>
         <div><div style="font-size:20px; font-weight:650; letter-spacing:-0.01em;">${escapeHtml(it.name)}</div>
-        <div style="font-size:12.5px; margin-top:2px;" class="status-${st}">${d==null?'noch nie getrackt':humanAgo(d)+' zuletzt'}</div></div>
+        <div style="font-size:12.5px; margin-top:2px;" class="status-${st}">${d==null?'noch nie getrackt':'Zuletzt '+humanAgo(d)}</div></div>
       </div>
       <div class="stat-grid">
         <div class="stat-card"><div class="big-number">${d==null?'–':d}</div><div class="label">Tage her</div></div>
@@ -1726,11 +1797,8 @@ function intervalDetail(it){
 
     <div class="section">
       <div class="section-head"><div class="section-title">Erledigt eintragen</div></div>
-      <div class="card"><div class="card-row" style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-        <button class="btn btn-primary btn-sm" id="intDoneToday">✓ Heute erledigt</button>
-        <input type="date" class="date-input" id="intDateInput" max="${todayKey()}" value="${todayKey()}">
-        <button class="btn btn-sm" id="intAddDate">Datum hinzufügen</button>
-      </div></div>
+      <div class="card card-pad interval-record-card"><div><strong>Wieder geschafft?</strong><p class="interval-help">Auch vergangene Tage kannst du hier nachtragen.</p></div><button class="btn btn-primary" id="intRecord">✓ Erledigt eintragen</button></div>
+      <div class="interval-feedback" role="status">${escapeHtml(intervalFeedback)}</div>
     </div>
 
     <div class="section">
@@ -1741,7 +1809,7 @@ function intervalDetail(it){
           return `<div class="hist-row">
             <span style="flex:1;">${fmtLong(parseDkey(k))}</span>
             ${gap!=null?`<span style="font-size:11px; color:var(--text-3);">+${gap} Tage</span>`:''}
-            <button class="mini-btn del" data-intdel="${k}">✕</button>
+            <button class="btn btn-sm" data-intdate="${k}" aria-label="Datum ${escapeAttr(k)} ändern">Ändern</button><button class="mini-btn del" data-intdel="${k}" aria-label="Eintrag vom ${escapeAttr(k)} löschen">✕</button>
           </div>`;
         }).join('') : `<div class="card-pad" style="color:var(--text-3); font-size:13px;">Noch keine Einträge. Trage oben ein, wann du es zuletzt gemacht hast.</div>`}
       </div>
@@ -1751,8 +1819,8 @@ function intervalDetail(it){
   `;
   $('#intBack').onclick=()=>{ intervalsView='list'; renderIntervals(); $('#content').scrollTo(0,0); };
   $('#intEdit').onclick=()=>openIntModal(it.id);
-  $('#intDoneToday').onclick=()=>addIntLog(it.id, todayKey());
-  $('#intAddDate').onclick=()=>{ const v=$('#intDateInput').value; if(v) addIntLog(it.id, v); };
+  $('#intRecord').onclick=()=>openIntLog(it.id);
+  $$('#page-intervals [data-intdate]').forEach(b=>b.onclick=()=>openIntLog(it.id,b.dataset.intdate));
   $$('#page-intervals [data-intdel]').forEach(b=>b.onclick=()=>{ it.log=it.log.filter(x=>x!==b.dataset.intdel); save(); renderIntervals(); });
   $('#intDelete').onclick=()=>{ if(confirm('Diese Aktivität und ihren Verlauf löschen?')){ data.intervals=data.intervals.filter(x=>x.id!==it.id); save(); intervalsView='list'; renderIntervals(); $('#content').scrollTo(0,0); } };
 }
@@ -1770,12 +1838,14 @@ function openIntModal(id){
     $('#intDateField').style.display='block'; $('#intLastDate').value=''; $('#intLastDate').max=todayKey();
     $('#intModalDelete').style.display='none';
   }
+  renderIntEmojiChoices();
   $('#intModal').classList.add('show');
   setTimeout(()=>$('#intName').focus(),50);
 }
 function closeIntModal(){ $('#intModal').classList.remove('show'); }
 function saveInt(){
   const name=$('#intName').value.trim(); if(!name){ $('#intName').focus(); return; }
+  if(!editingIntId && $('#intLastDate').value && !validIntervalDate($('#intLastDate').value)){ $('#intLastDate').reportValidity(); return; }
   const emoji=firstEmoji($('#intEmoji').value)||'🔁';
   if(editingIntId){ const it=data.intervals.find(x=>x.id===editingIntId); it.name=name; it.emoji=emoji; }
   else { const log=[]; const ld=$('#intLastDate').value; if(ld) log.push(ld); data.intervals.push({ id:uid('i'), name, emoji, log }); }
@@ -2323,6 +2393,25 @@ function bindModals(){
   $('#stepSave').onclick=saveStep;
   $('#stepDelete').onclick=deleteStep;
   $('#stepName').onkeydown=(e)=>{ if(e.key==='Enter') saveStep(); };
+  // Interval date editor and symbol picker
+  $('#intLogToday').onclick=()=>{ $('#intLogDate').value=todayKey();syncIntLogDate(); };
+  $('#intLogYesterday').onclick=()=>{ $('#intLogDate').value=dkey(addDays(new Date(),-1));syncIntLogDate(); };
+  $('#intLogCustom').onclick=()=>{ $('#intLogDate').focus();try { $('#intLogDate').showPicker(); } catch(e) {} };
+  $('#intLogDate').oninput=syncIntLogDate;
+  $('#intLogCancel').onclick=closeIntLog;
+  $('#intLogSave').onclick=saveIntLog;
+  $('#intLogModal').onclick=e=>{if(e.target.id==='intLogModal')closeIntLog();};
+  $('#intLogModal').onkeydown=e=>{
+    if(e.key==='Escape'){e.preventDefault();closeIntLog();}
+    if(e.key==='Tab'){
+      const fields=$$('button,input', $('#intLogModal')).filter(el=>!el.disabled);
+      const first=fields[0],last=fields[fields.length-1];
+      if(e.shiftKey && document.activeElement===first){e.preventDefault();last.focus();}
+      else if(!e.shiftKey && document.activeElement===last){e.preventDefault();first.focus();}
+    }
+  };
+  $('#intEmoji').onfocus=e=>e.target.select();
+  $('#intEmoji').oninput=renderIntEmojiChoices;
   // Interval modal
   $('#intCancel').onclick=closeIntModal;
   $('#intSave').onclick=saveInt;

@@ -30,3 +30,36 @@ test('completion updates the existing record without changing journal data',()=>
 test('empty routines and habits are supported',()=>{
   assert.equal(run("data.habits=[];data.routine=[];const x=dailyItems(new Date());x.routine.length+x.habits.length"),0);
 });
+
+test('interval dates reject impossible days, missing dates, and the future',()=>{
+  assert.equal(run("JSON.stringify(['','2026-02-30','2026-13-01',dkey(addDays(new Date(),1))].map(validIntervalDate))"),'[false,false,false,false]');
+  assert.equal(run("validIntervalDate('2024-02-29')"),true);
+});
+function intervalSave(input, original=null, logs=['2026-01-02']) {
+  return run(`data.intervals=[{id:'test',name:'Testaktivität',emoji:'🔁',log:${JSON.stringify(logs)}}];
+    const fields={'#intLogDate':{value:${JSON.stringify(input)}},'#intLogError':{textContent:''}};
+    globalThis.document={querySelector:key=>fields[key]};
+    save=()=>{};renderIntervals=()=>{};closeIntLog=()=>{};
+    intLogTarget='test';intLogOriginal=${JSON.stringify(original)};
+    saveIntLog();JSON.stringify({log:data.intervals[0].log,error:fields['#intLogError'].textContent});`);
+}
+test('interval completion adds a past date in chronological order',()=>{
+  assert.deepEqual(JSON.parse(intervalSave('2026-01-01')),{log:['2026-01-01','2026-01-02'],error:''});
+});
+test('date correction replaces the original without adding an extra entry',()=>{
+  assert.deepEqual(JSON.parse(intervalSave('2026-01-03','2026-01-02')),{log:['2026-01-03'],error:''});
+});
+test('duplicate dates are rejected without changing history',()=>{
+  const result=JSON.parse(intervalSave('2026-01-02','2026-01-01',['2026-01-01','2026-01-02']));
+  assert.deepEqual(result.log,['2026-01-01','2026-01-02']);
+  assert.match(result.error,/schon einen Eintrag/);
+});
+test('invalid dates never change interval history',()=>{
+  const result=JSON.parse(intervalSave('2026-02-30'));
+  assert.deepEqual(result.log,['2026-01-02']);
+  assert.ok(result.error);
+});
+test('custom emoji retain joined and multi-codepoint symbols',()=>{
+  assert.equal(run("firstEmoji('👨‍👩‍👧‍👦 🌱')"),'👨‍👩‍👧‍👦');
+  assert.equal(run("firstEmoji('🛏️')"),'🛏️');
+});
