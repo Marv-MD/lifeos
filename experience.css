@@ -296,3 +296,19 @@ button:focus-visible,[tabindex]:focus-visible,input:focus-visible,textarea:focus
   #habitSlotSeg .seg-btn {font-size:11px;padding:8px 4px}
 }
 [data-theme="dark"] .score-card .progress-ring span {color:#c7d6b6}
+
+/* ===== Sync & Erinnerungen ===== */
+.sync-form {display:grid;grid-template-columns:1fr 1fr auto;gap:8px;padding:0 16px 14px}
+.sync-form input,.push-times input {min-height:44px;padding:8px 12px;border:1px solid var(--border-strong);border-radius:10px;background:var(--surface);color:var(--text);font:inherit;font-size:16px;min-width:0}
+.sync-msg {font-size:12px;color:var(--text-2);padding:0 16px 12px}
+.sync-msg:empty {display:none}
+.sync-actions {display:flex;gap:6px;flex-shrink:0}
+.sync-dot {display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--success);margin-left:6px;vertical-align:1px}
+.sync-dot.err {background:var(--danger)}
+.push-times {display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.push-times label {display:flex;align-items:center;gap:8px;font-size:13px;color:var(--text-2)}
+.push-times .btn {margin-left:auto}
+@media(max-width:720px){
+  .sync-form {grid-template-columns:1fr}
+  .sync-card .setting-row {flex-wrap:wrap;gap:10px}
+}

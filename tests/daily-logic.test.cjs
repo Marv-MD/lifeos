@@ -111,3 +111,48 @@ test('badge count adds open habits and open due intervals',()=>{
     openCountToday()`);
   assert.equal(r,2);
 });
+
+// ---------- Sync ----------
+const syncSetup = `data.meta={};data.intervals=[];
+  data.days={'2026-12-01':{done:{'h:b':true},mood:4,focus:'Ziel',journal:{highlight:'privat',gratitude:['a'],notes:'geheim'}}};`;
+test('synced day chunks carry ticks, mood and focus but never the journal',()=>{
+  const r=run(syncSetup+`JSON.stringify(chunkFor('day:2026-12-01'))`);
+  assert.deepEqual(JSON.parse(r),{done:{'h:b':true},mood:4,focus:'Ziel'});
+  assert.doesNotMatch(run(syncSetup+`JSON.stringify(pendingItems({hashes:{},mtimes:{}}))`),/geheim|privat/);
+});
+test('hashing ignores key order, as Postgres jsonb reorders keys',()=>{
+  assert.equal(run(`chunkHash({b:1,a:{d:2,c:[1,{y:1,x:2}]}})===chunkHash({a:{c:[1,{x:2,y:1}],d:2},b:1})`),true);
+});
+test('remote day replaces ticks but keeps the local journal',()=>{
+  const r=run(syncSetup+`const m={hashes:{},mtimes:{}};
+    mergeRemote([{key:'day:2026-12-01',value:{done:{'h:a':true}},client_ts:'2026-12-02T08:00:00Z'}],m,true);
+    JSON.stringify(data.days['2026-12-01'])`);
+  const d=JSON.parse(r);
+  assert.deepEqual(d.done,{'h:a':true});
+  assert.equal(d.journal.notes,'geheim');
+  assert.equal(d.mood,null);
+});
+test('newer local change wins over an older remote one, older local change loses',()=>{
+  const base=syncSetup+`const m={hashes:{},mtimes:{}};markDirty(m,Date.parse('2026-12-02T10:00:00Z'));`;
+  const row=ts=>`[{key:'day:2026-12-01',value:{done:{}},client_ts:'${ts}'}]`;
+  assert.equal(run(base+`mergeRemote(${row('2026-12-02T09:00:00Z')},m,false);Object.keys(data.days['2026-12-01'].done).length`),1);
+  assert.equal(run(base+`mergeRemote(${row('2026-12-02T11:00:00Z')},m,false);Object.keys(data.days['2026-12-01'].done).length`),0);
+});
+test('first sync on a new device lets the cloud win, then pushes only local extras',()=>{
+  const r=run(syncSetup+`data.days['2026-12-03']={done:{'s:s':true}};
+    const m={hashes:{},mtimes:{}};markDirty(m,Date.parse('2026-12-05T10:00:00Z'));
+    mergeRemote([{key:'habits',value:[{id:'z',name:'Cloud',freq:'daily'}],client_ts:'2020-01-01T00:00:00Z'}],m,true);
+    JSON.stringify({habits:data.habits.map(h=>h.id),pending:pendingItems(m).map(i=>i.key).sort()})`);
+  const o=JSON.parse(r);
+  assert.deepEqual(o.habits,['z']);
+  assert.ok(o.pending.includes('day:2026-12-03'));
+  assert.ok(!o.pending.includes('habits'));
+});
+test('unchanged chunks are not pushed again and cleared days are still synced',()=>{
+  const r=run(syncSetup+`const m={hashes:{},mtimes:{}};
+    pendingItems(m).forEach(i=>m.hashes[i.key]=i.h);
+    const again=pendingItems(m).length;
+    data.days['2026-12-01'].done={};data.days['2026-12-01'].mood=null;data.days['2026-12-01'].focus='';
+    JSON.stringify([again,pendingItems(m).map(i=>i.key)])`);
+  assert.deepEqual(JSON.parse(r),[0,['day:2026-12-01']]);
+});

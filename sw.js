@@ -1,5 +1,5 @@
 // LifeOS Service Worker — Offline-Betrieb
-const CACHE = 'lifeos-v8-daily-focus';
+const CACHE = 'lifeos-v9-sync-push';
 const ASSETS = [
   './',
   './index.html',
@@ -40,4 +40,27 @@ self.addEventListener('fetch', (e) => {
       }).catch(() => cached)
     )
   );
+});
+
+// Push-Benachrichtigungen (Morgen/Abend) und Zähler am App-Icon
+self.addEventListener('push', (e) => {
+  let d = {};
+  try { d = e.data ? e.data.json() : {}; } catch (_) { d = { title: 'LifeOS', body: e.data ? e.data.text() : '' }; }
+  const jobs = [self.registration.showNotification(d.title || 'LifeOS', {
+    body: d.body || '', tag: d.tag || 'lifeos', icon: './icon-192.png', badge: './icon-192.png',
+    data: { url: d.url || './' }
+  })];
+  if (typeof d.badge === 'number' && self.navigator && 'setAppBadge' in self.navigator) {
+    jobs.push((d.badge > 0 ? self.navigator.setAppBadge(d.badge) : self.navigator.clearAppBadge()).catch(() => {}));
+  }
+  e.waitUntil(Promise.all(jobs));
+});
+
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  const url = (e.notification.data && e.notification.data.url) || './';
+  e.waitUntil(clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
+    for (const c of list) if ('focus' in c) return c.focus();
+    return clients.openWindow(url);
+  }));
 });

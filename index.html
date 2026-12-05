@@ -807,6 +807,7 @@ function save() {
     localStorage.setItem(KEY, JSON.stringify(data));
     setTimeout(showSaved, 250);
     updateBadge();
+    if(getAuth()){ const m=syncMeta(); markDirty(m); lsSet(SYNC_KEY,m); scheduleSync(); }
   } catch(e) { console.error(e); $('#saveText').textContent = 'Fehler'; }
 }
 function debouncedSave() { showSaving(); clearTimeout(saveTimer); saveTimer = setTimeout(save, 400); }
@@ -980,6 +981,246 @@ function renderPage(page) {
   else if (page==='finance') renderFinance();
   else if (page==='stats') renderStats();
   else if (page==='settings') renderSettings();
+}
+
+
+/* ---------------- SYNC & PUSH (Supabase, Projekt „daheim“, Schema lifeos) ----------------
+   Synchronisiert werden Habits, Routine, Intervalle, Erinnerungs-Einstellungen sowie je Tag
+   Häkchen, Stimmung und Fokus. Journal, Weekly Review, Körper und Finanzen bleiben lokal.
+   Jedes Stück („chunk“) wird einzeln abgeglichen; die neuere Änderung gewinnt. Beim ersten
+   Abgleich eines Geräts gewinnt der Stand in der Cloud. */
+const SB_URL = 'https://bfgywbsfkjsxdmghtzsw.supabase.co';
+const SB_KEY = 'sb_publishable_3cj0iRLYUtrXzbas4Cc0gw_LDu6AfX2'; // öffentlicher Schlüssel, Zugriff über RLS geschützt
+const AUTH_KEY = 'lifeOS_auth', SYNC_KEY = 'lifeOS_sync';
+const PUSH_DEFAULTS = { enabled:true, morning:'06:45', evening:'20:30', tz:'Europe/Berlin' };
+let syncTimer = null, syncing = false, syncAgain = false, syncError = '', refreshing = null;
+
+function lsGet(k){ try{ return JSON.parse(localStorage.getItem(k)||'null'); }catch(e){ return null; } }
+function lsSet(k,v){ try{ if(v==null) localStorage.removeItem(k); else localStorage.setItem(k, JSON.stringify(v)); }catch(e){} }
+function getAuth(){ return lsGet(AUTH_KEY); }
+function syncMeta(){ const m=lsGet(SYNC_KEY)||{}; m.hashes=m.hashes||{}; m.mtimes=m.mtimes||{}; return m; }
+function pushCfg(){ return { ...PUSH_DEFAULTS, ...((data.meta&&data.meta.push)||{}) }; }
+
+// Stabile Serialisierung (sortierte Schlüssel), damit Postgres-jsonb und lokale Daten gleich hashen.
+function stable(v){
+  if(Array.isArray(v)) return '['+v.map(stable).join(',')+']';
+  if(v && typeof v==='object') return '{'+Object.keys(v).filter(k=>v[k]!==undefined).sort().map(k=>JSON.stringify(k)+':'+stable(v[k])).join(',')+'}';
+  return JSON.stringify(v===undefined?null:v);
+}
+function strHash(s){ let h=5381; for(let i=0;i<s.length;i++) h=((h<<5)+h+s.charCodeAt(i))|0; return (h>>>0).toString(36)+'.'+s.length; }
+const chunkHash = v => strHash(stable(v));
+
+function dayChunk(x){
+  const v={ done:{} };
+  Object.keys((x&&x.done)||{}).forEach(k=>{ if(x.done[k]) v.done[k]=true; });
+  if(x&&x.mood) v.mood=x.mood;
+  if(x&&(x.focus||'').trim()) v.focus=x.focus;
+  return v;
+}
+function chunkFor(k){
+  if(k==='habits') return data.habits||[];
+  if(k==='routine') return data.routine||[];
+  if(k==='intervals') return data.intervals||[];
+  if(k==='push') return pushCfg();
+  if(k.startsWith('day:')) return dayChunk(data.days[k.slice(4)]);
+  return null;
+}
+function chunkKeys(meta){
+  const keys=new Set(['habits','routine','intervals','push']);
+  for(const [k,x] of Object.entries(data.days||{})){ const c=dayChunk(x); if(Object.keys(c.done).length||c.mood||c.focus) keys.add('day:'+k); }
+  Object.keys(meta.hashes).forEach(k=>keys.add(k)); // auch geleerte Tage nachziehen
+  return [...keys];
+}
+function applyChunk(k,v){
+  if(k==='habits') data.habits=Array.isArray(v)?v:[];
+  else if(k==='routine') data.routine=Array.isArray(v)?v:[];
+  else if(k==='intervals') data.intervals=Array.isArray(v)?v:[];
+  else if(k==='push') data.meta.push={ ...PUSH_DEFAULTS, ...(v||{}) };
+  else if(k.startsWith('day:')){
+    const dk=k.slice(4), cur=data.days[dk]||{};
+    data.days[dk]={ ...cur, done:{...((v&&v.done)||{})}, mood:(v&&v.mood)||null, focus:(v&&v.focus)||'' };
+  }
+}
+// Merkt sich, seit wann ein Stück lokal geändert ist (Zeitstempel für „neuere Änderung gewinnt“).
+function markDirty(meta, now=Date.now()){
+  for(const k of chunkKeys(meta)){
+    const dirty = chunkHash(chunkFor(k)) !== meta.hashes[k];
+    if(dirty && !meta.mtimes[k]) meta.mtimes[k]=now;
+    if(!dirty) delete meta.mtimes[k];
+  }
+}
+// Übernimmt Cloud-Stände; lokale Änderungen, die neuer sind, bleiben stehen. Gibt zurück, ob sich etwas geändert hat.
+function mergeRemote(rows, meta, first){
+  let changed=false;
+  for(const r of rows){
+    const remoteHash=chunkHash(r.value), localHash=chunkHash(chunkFor(r.key));
+    if(remoteHash===localHash){ meta.hashes[r.key]=localHash; delete meta.mtimes[r.key]; continue; }
+    const localDirty = localHash!==meta.hashes[r.key];
+    if(!first && localDirty && (meta.mtimes[r.key]||0) > Date.parse(r.client_ts)) continue;
+    applyChunk(r.key, r.value);
+    meta.hashes[r.key]=chunkHash(chunkFor(r.key)); delete meta.mtimes[r.key];
+    changed=true;
+  }
+  return changed;
+}
+function pendingItems(meta){
+  return chunkKeys(meta).map(k=>({ k, v:chunkFor(k) })).map(x=>({ ...x, h:chunkHash(x.v) }))
+    .filter(x=>x.h!==meta.hashes[x.k])
+    .map(x=>({ key:x.k, value:x.v, client_ts:new Date(meta.mtimes[x.k]||Date.now()).toISOString(), h:x.h }));
+}
+
+async function sbFetch(path, opts={}, withUser=true){
+  const headers={ apikey:SB_KEY, 'Content-Type':'application/json', ...(opts.headers||{}) };
+  if(withUser) headers.Authorization='Bearer '+(await accessToken());
+  const r=await fetch(SB_URL+path, { ...opts, headers });
+  const txt=await r.text(); let body=null; try{ body=txt?JSON.parse(txt):null; }catch(e){}
+  if(!r.ok) throw new Error((body&&(body.msg||body.message||body.error_description||body.error))||('HTTP '+r.status));
+  return body;
+}
+const rpc=(fn,args)=>sbFetch('/rest/v1/rpc/'+fn, { method:'POST', body:JSON.stringify(args||{}) });
+function storeSession(b, email){
+  lsSet(AUTH_KEY, { access_token:b.access_token, refresh_token:b.refresh_token, expires_at:Date.now()+(b.expires_in||3600)*1000, email:(b.user&&b.user.email)||email });
+}
+async function accessToken(){
+  const a=getAuth(); if(!a) throw new Error('Nicht angemeldet');
+  if(a.expires_at-Date.now()>60000) return a.access_token;
+  if(!refreshing) refreshing=(async()=>{
+    try{
+      const b=await sbFetch('/auth/v1/token?grant_type=refresh_token', { method:'POST', body:JSON.stringify({ refresh_token:a.refresh_token }) }, false);
+      storeSession(b, a.email); return b.access_token;
+    }catch(e){
+      if(/refresh token|invalid|not found|revoked/i.test(e.message)) lsSet(AUTH_KEY,null);
+      throw e;
+    }finally{ refreshing=null; }
+  })();
+  return refreshing;
+}
+async function signIn(email, password){
+  const b=await sbFetch('/auth/v1/token?grant_type=password', { method:'POST', body:JSON.stringify({ email, password }) }, false);
+  storeSession(b, email);
+  lsSet(SYNC_KEY, null); // erster Abgleich: Cloud-Stand gewinnt, lokale Extras werden hochgeladen
+  await syncNow();
+}
+async function signOut(){
+  try{ await disablePushOnDevice(); }catch(e){}
+  try{ await sbFetch('/auth/v1/logout', { method:'POST' }); }catch(e){}
+  lsSet(AUTH_KEY,null); lsSet(SYNC_KEY,null);
+}
+
+function scheduleSync(ms=1500){ if(!getAuth()) return; clearTimeout(syncTimer); syncTimer=setTimeout(syncNow, ms); }
+async function syncNow(){
+  if(!getAuth() || typeof fetch==='undefined') return;
+  if(syncing){ syncAgain=true; return; }
+  syncing=true;
+  try{
+    const meta=syncMeta(), first=!meta.lastPull;
+    markDirty(meta);
+    const rows=await rpc('lifeos_pull', { since:meta.lastPull||null }) || [];
+    const changed=mergeRemote(rows, meta, first);
+    rows.forEach(r=>{ if(!meta.lastPull || r.updated_at>meta.lastPull) meta.lastPull=r.updated_at; });
+    const items=pendingItems(meta);
+    for(let i=0;i<items.length;i+=200){
+      const batch=items.slice(i,i+200);
+      await rpc('lifeos_push', { items:batch.map(({h,...x})=>x) });
+      batch.forEach(x=>{ meta.hashes[x.key]=x.h; delete meta.mtimes[x.key]; });
+    }
+    if(!meta.lastPull) meta.lastPull='1970-01-01T00:00:00Z';
+    meta.lastSyncAt=Date.now();
+    lsSet(SYNC_KEY, meta);
+    syncError='';
+    if(changed){
+      localStorage.setItem(KEY, JSON.stringify(data));
+      updateBadge();
+      const typing=document.activeElement && /INPUT|TEXTAREA/.test(document.activeElement.tagName);
+      if(!typing) renderPage(currentPage);
+    }
+  }catch(e){
+    syncError=e.message||'Sync fehlgeschlagen';
+    console.warn('Sync', e);
+  }finally{
+    syncing=false;
+    if(currentPage==='settings' && !(document.activeElement && /INPUT/.test(document.activeElement.tagName))) renderSettings();
+    if(syncAgain){ syncAgain=false; scheduleSync(300); }
+  }
+}
+
+function b64urlToBytes(s){ const p='='.repeat((4-s.length%4)%4), b=atob((s+p).replace(/-/g,'+').replace(/_/g,'/')); return Uint8Array.from(b, c=>c.charCodeAt(0)); }
+function pushSupported(){ return typeof navigator!=='undefined' && 'serviceWorker' in navigator && typeof window!=='undefined' && 'PushManager' in window && typeof Notification!=='undefined'; }
+async function enablePush(){
+  if(!pushSupported()) throw new Error('Push geht hier nicht. Auf dem iPhone: LifeOS über „Teilen → Zum Home-Bildschirm“ installieren und von dort öffnen.');
+  const perm=await Notification.requestPermission();
+  if(perm!=='granted') throw new Error('Mitteilungen wurden nicht erlaubt. In den iOS-Einstellungen → Mitteilungen → LifeOS erlauben.');
+  const reg=await navigator.serviceWorker.ready;
+  const { publicKey }=await sbFetch('/functions/v1/lifeos-push', { method:'POST', body:JSON.stringify({ action:'vapid' }) }, false);
+  let sub=await reg.pushManager.getSubscription();
+  if(!sub) sub=await reg.pushManager.subscribe({ userVisibleOnly:true, applicationServerKey:b64urlToBytes(publicKey) });
+  await rpc('lifeos_subscribe', { sub:sub.toJSON(), ua:navigator.userAgent.slice(0,200) });
+  data.meta.push={ ...pushCfg(), enabled:true, tz:Intl.DateTimeFormat().resolvedOptions().timeZone||'Europe/Berlin' };
+  data.meta.pushDevice=true;
+  save(); updateBadge();
+}
+async function disablePushOnDevice(){
+  if(!pushSupported()) return;
+  const reg=await navigator.serviceWorker.ready, sub=await reg.pushManager.getSubscription();
+  if(sub){ try{ await rpc('lifeos_unsubscribe', { endpoint:sub.endpoint }); }catch(e){} await sub.unsubscribe(); }
+  data.meta.pushDevice=false;
+}
+async function sendTestPush(){
+  return sbFetch('/functions/v1/lifeos-push', { method:'POST', body:JSON.stringify({ action:'test' }) });
+}
+
+function syncSettingsHtml(){
+  const a=getAuth(), meta=syncMeta(), cfg=pushCfg();
+  if(!a) return `
+    <div class="setting-row sync-login">
+      <div><div class="label">Sync & Erinnerungen</div><div class="desc">Mit deinem daheim-Login anmelden. Synchronisiert Habits, Routine, Intervalle, Häkchen, Stimmung und Fokus zwischen deinen Geräten und schützt vor Datenverlust. Journal, Review, Körper und Finanzen bleiben auf dem Gerät.</div></div>
+    </div>
+    <form class="sync-form" id="syncLoginForm">
+      <input type="email" id="syncEmail" autocomplete="username" placeholder="E-Mail" required>
+      <input type="password" id="syncPassword" autocomplete="current-password" placeholder="Passwort" required>
+      <button class="btn btn-primary" type="submit" id="syncLoginBtn">Anmelden</button>
+    </form>
+    <div class="sync-msg" id="syncMsg" role="status">${escapeHtml(syncError)}</div>`;
+  const last=meta.lastSyncAt?new Date(meta.lastSyncAt).toLocaleTimeString('de-DE',{hour:'2-digit',minute:'2-digit'}):'noch nie';
+  const perm=typeof Notification!=='undefined'?Notification.permission:'unsupported';
+  const active=cfg.enabled && data.meta.pushDevice && perm==='granted';
+  return `
+    <div class="setting-row">
+      <div><div class="label">Sync ${syncError?'<span class="sync-dot err"></span>':'<span class="sync-dot"></span>'}</div><div class="desc">${escapeHtml(a.email||'')} · zuletzt ${last}${syncError?` · <span style="color:var(--danger)">${escapeHtml(syncError)}</span>`:''}</div></div>
+      <div class="sync-actions"><button class="btn btn-sm" id="syncNowBtn">Jetzt</button><button class="btn btn-sm btn-ghost" id="syncLogoutBtn">Abmelden</button></div>
+    </div>
+    <div class="setting-row">
+      <div><div class="label">Erinnerungen</div><div class="desc">${active?'Aktiv auf diesem Gerät. Morgens dein Tagesplan mit fälligen Intervallen, abends was noch offen ist.':pushSupported()?'Push-Benachrichtigungen morgens und abends.':'Auf dem iPhone nur in der installierten Home-Bildschirm-App.'}</div></div>
+      ${active?'<button class="btn btn-sm" id="pushTestBtn">Test senden</button>':`<button class="btn btn-sm btn-primary" id="pushEnableBtn" ${pushSupported()?'':'disabled'}>Aktivieren</button>`}
+    </div>
+    ${active?`<div class="setting-row push-times">
+      <label>☀️ Morgens <input type="time" id="pushMorning" value="${escapeAttr(cfg.morning)}"></label>
+      <label>🌙 Abends <input type="time" id="pushEvening" value="${escapeAttr(cfg.evening)}"></label>
+      <button class="btn btn-sm btn-ghost" id="pushDisableBtn">Aus</button>
+    </div>`:''}
+    <div class="sync-msg" id="syncMsg" role="status"></div>`;
+}
+function bindSyncSettings(){
+  const msg=t=>{ const el=$('#syncMsg'); if(el) el.textContent=t; };
+  const busy=(btn,fn)=>async()=>{ if(btn) btn.disabled=true; try{ await fn(); }catch(e){ msg(e.message); if(btn) btn.disabled=false; return; } };
+  if($('#syncLoginForm')) $('#syncLoginForm').onsubmit=e=>{ e.preventDefault(); busy($('#syncLoginBtn'), async()=>{
+    msg('Melde an…');
+    await signIn($('#syncEmail').value.trim(), $('#syncPassword').value);
+    if(syncError) throw new Error(syncError);
+    renderSettings(); showToast('☁️ Angemeldet und synchronisiert');
+  })(); };
+  if($('#syncNowBtn')) $('#syncNowBtn').onclick=busy($('#syncNowBtn'), async()=>{ msg('Synchronisiere…'); await syncNow(); });
+  if($('#syncLogoutBtn')) $('#syncLogoutBtn').onclick=busy($('#syncLogoutBtn'), async()=>{
+    if(!confirm('Abmelden? Deine Daten bleiben auf diesem Gerät, werden aber nicht mehr synchronisiert.')) { $('#syncLogoutBtn').disabled=false; return; }
+    await signOut(); save(); renderSettings();
+  });
+  if($('#pushEnableBtn')) $('#pushEnableBtn').onclick=busy($('#pushEnableBtn'), async()=>{ msg('Aktiviere…'); await enablePush(); renderSettings(); showToast('🔔 Erinnerungen aktiv'); });
+  if($('#pushTestBtn')) $('#pushTestBtn').onclick=busy($('#pushTestBtn'), async()=>{
+    msg('Sende…'); await syncNow(); const r=await sendTestPush();
+    msg(r&&r.ok?'Gesendet. Kommt in wenigen Sekunden.':'Kein Gerät erreicht. Bitte „Aus“ und neu aktivieren.'); $('#pushTestBtn').disabled=false;
+  });
+  if($('#pushDisableBtn')) $('#pushDisableBtn').onclick=busy($('#pushDisableBtn'), async()=>{ await disablePushOnDevice(); data.meta.push={ ...pushCfg(), enabled:false }; save(); renderSettings(); });
+  [['#pushMorning','morning'],['#pushEvening','evening']].forEach(([sel,k])=>{ if($(sel)) $(sel).onchange=e=>{ if(!e.target.value) return; data.meta.push={ ...pushCfg(), [k]:e.target.value }; save(); msg('Gespeichert.'); }; });
 }
 
 /* ---------------- HEUTE ---------------- */
@@ -1205,6 +1446,7 @@ function journalFilled(day) {
 }
 function daysSinceBackup(){ const t=data.meta && data.meta.lastBackup; if(!t) return null; return Math.floor((Date.now()-t)/86400000); }
 function backupBanner(){
+  if (getAuth()) return '';
   const d = daysSinceBackup();
   if (d!==null && d < 7) return '';
   const txt = d===null ? 'Du hast noch kein Backup gesichert' : `Letztes Backup vor ${d} Tagen`;
@@ -2332,6 +2574,11 @@ function renderSettings() {
     </div>
 
     <div class="section">
+      <div class="section-head"><div class="section-title">Sync & Erinnerungen</div></div>
+      <div class="card sync-card">${syncSettingsHtml()}</div>
+    </div>
+
+    <div class="section">
       <div class="section-head"><div class="section-title">App</div></div>
       <div class="card">
         <div class="setting-row">
@@ -2359,7 +2606,7 @@ function renderSettings() {
           <button class="btn btn-sm btn-danger" id="resetBtn">Zurücksetzen</button>
         </div>
       </div>
-      <div style="text-align:center; color:var(--text-3); font-size:11px; margin-top:18px;">LifeOS · alle Daten bleiben lokal auf diesem Gerät</div>
+      <div style="text-align:center; color:var(--text-3); font-size:11px; margin-top:18px;">LifeOS · ${getAuth()?'Habits, Intervalle & Häkchen werden synchronisiert, der Rest bleibt lokal':'alle Daten bleiben lokal auf diesem Gerät'}</div>
     </div>
   `;
   $('#page-settings').innerHTML = html;
@@ -2373,6 +2620,7 @@ function renderSettings() {
   $('#addStepBtn').onclick=()=>openStepModal(null);
   $('#addHabitBtn2').onclick=()=>openHabitModal(null);
   $('#addHabitToRoutine').onclick=addHabitToRoutine;
+  bindSyncSettings();
   $('#themeToggle2').onclick=toggleTheme;
   $('#badgeBtn').onclick=async()=>{
     try{ await Notification.requestPermission(); }catch(e){}
@@ -2381,7 +2629,7 @@ function renderSettings() {
   $('#exportBtn2').onclick=exportData;
   $('#importBtn2').onclick=()=>$('#importFile').click();
   $('#mergeBtn2').onclick=()=>$('#mergeFile').click();
-  $('#resetBtn').onclick=()=>{ if(confirm('Wirklich ALLE Daten löschen? Mache vorher am besten einen Export.')){ localStorage.removeItem(KEY); load(); applyTheme(); switchPage('today'); } };
+  $('#resetBtn').onclick=()=>{ if(confirm('Wirklich ALLE Daten löschen? Mache vorher am besten einen Export.')){ localStorage.removeItem(KEY); lsSet(SYNC_KEY,null); load(); applyTheme(); switchPage('today'); syncNow(); } };
 }
 
 // iOS zeigt den Badge nur bei installierter Home-Bildschirm-App und erteilter Mitteilungs-Erlaubnis.
@@ -2635,7 +2883,9 @@ function init(){
   showSaved();
   updateBadge();
   // Beim Zurückkehren in die App: Badge und Heute-Ansicht (z. B. nach Mitternacht) aktualisieren
-  document.addEventListener('visibilitychange',()=>{ if(document.visibilityState==='visible'){ updateBadge(); if(currentPage==='today'&&!viewDate) renderToday(); } });
+  document.addEventListener('visibilitychange',()=>{ if(document.visibilityState==='visible'){ updateBadge(); if(currentPage==='today'&&!viewDate) renderToday(); syncNow(); } });
+  window.addEventListener('online',()=>syncNow());
+  syncNow();
 }
 init();
 </script>

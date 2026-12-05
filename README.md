@@ -26,11 +26,21 @@ Speicherschlüssel und JSON-Datenformat bleiben unverändert (`lifeOS_v1`). Alle
 
 Beide neuen Felder sind optional; ältere Backups bleiben ohne Migration lesbar.
 
+## Sync & Erinnerungen (Dezember 2026)
+
+Optional, unter Einstellungen → „Sync & Erinnerungen“ mit dem daheim-Login (Supabase-Projekt „daheim“, eigenes Schema `lifeos`).
+
+- **Synchronisiert:** Habits, Routine, Intervalle, Erinnerungszeiten und je Tag Häkchen, Stimmung und Fokus. **Lokal bleiben:** Journal, Weekly Review, Körper (inkl. Fotos) und Finanzen.
+- **Abgleich:** Jedes Datenstück einzeln, die neuere Änderung gewinnt. Beim ersten Anmelden eines Geräts gewinnt der Cloud-Stand; was nur lokal existiert, wird hochgeladen. Lokale Daten sind in `lifeOS_v1`, Sitzung in `lifeOS_auth`, Sync-Stand in `lifeOS_sync`.
+- **Erinnerungen:** Web Push (iOS 16.4+, nur als Home-Bildschirm-App). Morgens Tagesplan mit fälligen Intervallen, abends offene Punkte und Streak. Zeiten einstellbar (Standard 06:45 / 20:30, Europe/Berlin). Der Zähler am App-Icon wird mit jeder Benachrichtigung aktualisiert.
+- **Backend:** `supabase/migrations` (Tabellen, RLS, RPC `lifeos_pull`/`lifeos_push`/`lifeos_subscribe`/`lifeos_unsubscribe`, Cron) und `supabase/functions/lifeos-push` (Edge Function, `verify_jwt` aus, eigene Prüfung per Cron-Secret bzw. Nutzer-Token). VAPID-Schlüssel und Cron-Secret liegen im Supabase Vault.
+- Der Publishable Key in `index.html` ist öffentlich gedacht; Zugriff nur angemeldet und per RLS auf die eigenen Zeilen.
+
 ## Prüfung
 
 `node --test tests/daily-logic.test.cjs`
 
-Die Tests prüfen Wochentage, Wochenziele, archivierte/verwaiste Verknüpfungen, doppelte Anzeige, Rückgängigmachen und leere Listen. Manuell geprüft: Routine bis zum Abschluss, Speicherung nach Neuladen, Journal, alle neun Bereiche, Desktop/Hell/Dunkel und mobile Ansicht bei 390 px.
+Die Tests prüfen Sync-Abgleich (Konflikte, erster Abgleich, Journal bleibt lokal), Wochentage, Wochenziele, archivierte/verwaiste Verknüpfungen, doppelte Anzeige, Rückgängigmachen und leere Listen. Manuell geprüft: Routine bis zum Abschluss, Speicherung nach Neuladen, Journal, alle neun Bereiche, Desktop/Hell/Dunkel und mobile Ansicht bei 390 px.
 
 ## Veröffentlichen
 
