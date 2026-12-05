@@ -16,6 +16,16 @@ In diesem Ordner `python3 -m http.server 9183 --bind 127.0.0.1` starten und http
 
 Speicherschlüssel und JSON-Datenformat bleiben unverändert (`lifeOS_v1`). Alle Einträge bleiben lokal. Vor einem Update empfiehlt sich ein Export über die bestehende Backup-Funktion. Keine privaten Backups in dieses Repository übernehmen.
 
+## Tagesfokus (Dezember 2026)
+
+- Heute-Screen als Score: offene Punkte als Überschrift, Fortschrittsring, perfekte Tage in Folge, Rekord und Wochenleiste mit Tagesfüllstand.
+- Habits haben eine Tageszeit (`slot`: `morning` | `day` | `evening`, Standard `day`). Routine-Schritte gehören immer zum Morgen. Der aktuelle Abschnitt ist mit „jetzt“ markiert.
+- Intervalle haben optional ein Ziel-Intervall (`every` in Tagen). Ohne Ziel gilt weiterhin der Durchschnitt aus dem Verlauf. Fällige Intervalle erscheinen automatisch auf „Heute“ und lassen sich mit einem Tap eintragen; ein Toast bietet „Rückgängig“.
+- Zähler am App-Icon (Badging API): offene Habits plus fällige Intervalle. Auf iOS nur in der installierten Home-Bildschirm-App mit Mitteilungs-Erlaubnis (Einstellungen → Zähler am App-Icon).
+- Navigation: Heute, Habits, Intervalle, Journal als Kern; Körper, Review, Finanzen, Statistik und Einstellungen unter „Weitere“/„Mehr“.
+
+Beide neuen Felder sind optional; ältere Backups bleiben ohne Migration lesbar.
+
 ## Prüfung
 
 `node --test tests/daily-logic.test.cjs`

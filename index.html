@@ -485,6 +485,8 @@
   </main>
 </div>
 
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
 <!-- MOBILE NAV -->
 <nav class="mobile-nav" id="mobileNav"></nav>
 <div class="more-sheet-overlay" id="moreOverlay"></div>
@@ -515,6 +517,14 @@
         <span id="pwVal" style="font-weight:650; font-size:18px; min-width:26px; text-align:center;">3</span>
         <span style="color:var(--text-3); font-size:13px;">× pro Woche</span>
         <button class="btn btn-sm" id="pwPlus" type="button" style="margin-left:auto;">+</button>
+      </div>
+    </div>
+    <div class="field">
+      <label>Tageszeit</label>
+      <div class="seg" id="habitSlotSeg">
+        <button class="seg-btn" data-slot="morning">☀️ Morgens</button>
+        <button class="seg-btn active" data-slot="day">⚡ Tagsüber</button>
+        <button class="seg-btn" data-slot="evening">🌙 Abends</button>
       </div>
     </div>
     <div class="field" id="habitRoutineField">
@@ -568,6 +578,11 @@
       <div id="intEmojiChoices" class="emoji-choices"></div>
       <label for="intEmoji" class="custom-emoji-label">Oder ein eigenes Emoji einfügen</label>
       <input type="text" id="intEmoji" class="custom-emoji-input" placeholder="Emoji eingeben oder einfügen" autocomplete="off">
+    </div>
+    <div class="field">
+      <label for="intEveryN">Ziel-Intervall (optional)</label>
+      <div class="every-row"><span>alle</span><input type="number" id="intEveryN" min="1" max="999" inputmode="numeric" placeholder="–"><select id="intEveryUnit" aria-label="Einheit"><option value="1">Tage</option><option value="7">Wochen</option><option value="30">Monate</option></select></div>
+      <div class="field-hint">Mit Ziel erscheint die Aktivität auf „Heute“, sobald sie fällig ist.</div>
     </div>
     <div class="field" id="intDateField">
       <label for="intLastDate">Zuletzt gemacht am (optional)</label>
@@ -791,6 +806,7 @@ function save() {
   try {
     localStorage.setItem(KEY, JSON.stringify(data));
     setTimeout(showSaved, 250);
+    updateBadge();
   } catch(e) { console.error(e); $('#saveText').textContent = 'Fehler'; }
 }
 function debouncedSave() { showSaving(); clearTimeout(saveTimer); saveTimer = setTimeout(save, 400); }
@@ -918,12 +934,13 @@ function iconSvg(path, cls='nav-icon') {
 }
 const CHECK_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
 const CHECK_SVG_CUR = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
-const MOBILE_PRIMARY = ['today','habits','journal','intervals'];
+const MOBILE_PRIMARY = ['today','habits','intervals','journal'];
+const CORE_PAGES = ['today','habits','intervals','journal'];
 
 function renderNav() {
-  $('#sidebarNav').innerHTML = NAV.map(n =>
-    `<button class="nav-item ${n.id===currentPage?'active':''}" data-page="${n.id}">${iconSvg(n.icon)} ${n.label}</button>`
-  ).join('');
+  const navBtn = n => `<button class="nav-item ${n.id===currentPage?'active':''}" data-page="${n.id}">${iconSvg(n.icon)} ${n.label}</button>`;
+  $('#sidebarNav').innerHTML = NAV.filter(n=>CORE_PAGES.includes(n.id)).map(navBtn).join('')
+    + '<div class="nav-divider">Weitere</div>' + NAV.filter(n=>!CORE_PAGES.includes(n.id)).map(navBtn).join('');
   $$('#sidebarNav .nav-item').forEach(b => b.onclick = () => switchPage(b.dataset.page));
 
   const prim = MOBILE_PRIMARY.map(id=>NAV.find(n=>n.id===id)).filter(Boolean);
@@ -966,76 +983,174 @@ function renderPage(page) {
 }
 
 /* ---------------- HEUTE ---------------- */
-function greetingText(d) {
-  const h = new Date().getHours();
-  if (sameYMD(d, new Date())) {
-    if (h < 11) return 'Guten Morgen';
-    if (h < 18) return 'Hallo';
-    return 'Guten Abend';
-  }
-  return DAYS_FULL[d.getDay()];
-}
+// Tagesabschnitte: Routine gehört zum Morgen, Habits haben optional slot='morning'|'day'|'evening'.
+const SLOTS = [
+  { id:'morning', label:'Morgens',  icon:'☀️' },
+  { id:'day',     label:'Tagsüber', icon:'⚡' },
+  { id:'evening', label:'Abends',   icon:'🌙' },
+];
+function habitSlot(h){ return SLOTS.some(s=>s.id===h.slot) ? h.slot : 'day'; }
+function currentSlot(now=new Date()){ const h=now.getHours(); return h<11?'morning':h<17?'day':'evening'; }
 
 // The daily view uses the existing day records; no data migration is needed.
 let routineSession = false;
-let dailyFeedback = '';
 function dailyItems(date) {
   const routine = data.routine.map(item => {
     if (item.type === 'habit') {
       const h = habitById(item.habitId);
       if (!h || h.archived || !dueOnDate(h, date)) return null;
-      return { doneKey:'h:'+h.id, emoji:h.emoji, name:h.name, isHabit:true, habit:h };
+      return { doneKey:'h:'+h.id, emoji:h.emoji, name:h.name, isHabit:true, habit:h, slot:'morning', inRoutine:true };
     }
-    return { doneKey:'s:'+item.id, emoji:item.emoji, name:item.name, isHabit:false };
+    return { doneKey:'s:'+item.id, emoji:item.emoji, name:item.name, isHabit:false, slot:'morning', inRoutine:true };
   }).filter(Boolean);
   const ids = new Set(routine.map(i=>i.doneKey));
   const habits = activeHabits().filter(h=>dueOnDate(h,date) && !ids.has('h:'+h.id))
-    .map(h=>({doneKey:'h:'+h.id,emoji:h.emoji,name:h.name,isHabit:true,habit:h}));
+    .map(h=>({doneKey:'h:'+h.id,emoji:h.emoji,name:h.name,isHabit:true,habit:h,slot:habitSlot(h)}));
   return {routine, habits};
 }
+function dayScore(date){
+  const {routine,habits}=dailyItems(date), all=[...routine,...habits];
+  const x=data.days[dkey(date)], done=all.filter(i=>x&&x.done&&x.done[i.doneKey]).length;
+  return {done,total:all.length};
+}
+function isPerfect(date){ const s=dayScore(date); return s.total>0 && s.done===s.total; }
+// Perfekte Tage in Folge: heute zählt, sobald er perfekt ist; sonst ab gestern. Tage ohne Aufgaben werden übersprungen.
+function perfectStreak(now=new Date()){
+  const first=Object.keys(data.days).sort()[0]; if(!first) return 0;
+  let d=isPerfect(now)?now:addDays(now,-1), n=0, guard=0;
+  while(guard++<730 && dkey(d)>=first){
+    const s=dayScore(d);
+    if(s.total===0){ d=addDays(d,-1); continue; }
+    if(s.done===s.total){ n++; d=addDays(d,-1); } else break;
+  }
+  return n;
+}
+function perfectBest(now=new Date()){
+  const first=Object.keys(data.days).sort()[0]; if(!first) return 0;
+  let best=0,cur=0;
+  for(let d=parseDkey(first); dkey(d)<=dkey(now); d=addDays(d,1)){
+    const s=dayScore(d); if(s.total===0) continue;
+    if(s.done===s.total){ cur++; if(cur>best) best=cur; } else cur=0;
+  }
+  return best;
+}
+// Fällige Intervalle für den Heute-Screen; heute bereits eingetragene bleiben abgehakt sichtbar.
+function intervalsForToday(){
+  const t=todayKey();
+  return (data.intervals||[]).filter(it=>intIsDue(it) || ((it.log||[]).includes(t) && intTarget(it)!=null))
+    .sort((a,b)=>(intDueIn(a)??0)-(intDueIn(b)??0));
+}
+function openCountToday(){
+  const now=new Date(), s=dayScore(now), t=todayKey();
+  return (s.total-s.done) + intervalsForToday().filter(it=>!(it.log||[]).includes(t)).length;
+}
+function updateBadge(){
+  try{
+    if(!data || !('setAppBadge' in navigator)) return;
+    const n=openCountToday();
+    (n>0?navigator.setAppBadge(n):navigator.clearAppBadge()).catch(()=>{});
+  }catch(e){}
+}
+
+let toastTimer=null;
+function showToast(msg, undo){
+  const el=$('#toast'); if(!el) return;
+  el.innerHTML=`<span>${escapeHtml(msg)}</span>${undo?'<button type="button" id="toastUndo">Rückgängig</button>':''}`;
+  el.classList.add('show');
+  if(undo) $('#toastUndo').onclick=()=>{ undo(); el.classList.remove('show'); };
+  clearTimeout(toastTimer); toastTimer=setTimeout(()=>el.classList.remove('show'),4500);
+}
+function quickLogInterval(id){
+  const it=(data.intervals||[]).find(x=>x.id===id); if(!it) return;
+  const before=[...(it.log||[])], t=todayKey();
+  if(before.includes(t)) it.log=before.filter(k=>k!==t);
+  else { it.log=[...before,t].sort(); }
+  save(); renderPage(currentPage);
+  showToast(before.includes(t)?`${it.name}: Eintrag von heute entfernt`:`${it.emoji} ${it.name} erledigt`, ()=>{ it.log=before; save(); renderPage(currentPage); });
+}
+
+function weekDayCell(date, i, selKey){
+  const k=dkey(date), s=dayScore(date), x=getDay(k);
+  const pct=s.total?Math.round(s.done/s.total*100):0, perfect=s.total>0&&s.done===s.total;
+  const active=s.done>0||x.mood||journalFilled(x)||(x.focus||'').trim();
+  return `<button class="week-day ${k===selKey?'selected':''} ${perfect?'perfect':''}" data-date="${k}" ${k>todayKey()?'disabled':''} aria-label="${fmtLong(date)}: ${s.done} von ${s.total}${perfect?', perfekt':''}" aria-pressed="${k===selKey}"><span>${['M','D','M','D','F','S','S'][i]}</span><b style="--p:${pct}%" class="${active?'has-activity':''}">${perfect?'✓':date.getDate()}</b></button>`;
+}
+
+function intervalTodayRow(it){
+  const done=(it.log||[]).includes(todayKey());
+  return `<div class="check-item ${done?'checked':''}" data-intquick="${it.id}" role="checkbox" tabindex="0" aria-checked="${done}" aria-label="${escapeAttr(it.name)}">
+    <div class="check-box">${CHECK_SVG}</div>
+    <span class="check-emoji">${escapeHtml(it.emoji||'🔁')}</span>
+    <div class="check-main"><div class="check-label">${escapeHtml(it.name)}</div><div class="check-sub"><span class="status-${done?'ok':intStatus(it)}">${done?'Heute erledigt':intDueLabel(it)}</span></div></div>
+  </div>`;
+}
+
 function renderToday() {
   const d = viewDate || new Date(), key = dkey(d), day = getDay(key,true);
   const isToday = key === todayKey();
   const {routine, habits} = dailyItems(d), all = [...routine,...habits];
-  const done = all.filter(i=>day.done[i.doneKey]).length;
+  const done = all.filter(i=>day.done[i.doneKey]).length, open = all.length-done;
   const percent = all.length ? Math.round(done/all.length*100) : 0;
   const routineDone = routine.filter(i=>day.done[i.doneKey]).length;
   const next = routine.find(i=>!day.done[i.doneKey]);
   const complete = all.length > 0 && done === all.length;
+  const streak = perfectStreak(), best = Math.max(perfectBest(), streak);
   const week = Array.from({length:7},(_,i)=>addDays(weekStartMon(d),i));
-  const activeDays = week.filter(date=>{
-    const x=getDay(dkey(date));
-    return Object.values(x.done).some(Boolean) || x.mood || journalFilled(x) || (x.focus||'').trim();
-  }).length;
+  const perfectDays = week.filter(isPerfect).length;
+  const ints = isToday ? intervalsForToday() : [];
+  const intOpen = ints.filter(it=>!(it.log||[]).includes(key)).length;
+  const nowSlot = currentSlot();
+  const groups = SLOTS.map(s=>({...s, items: all.filter(i=>i.slot===s.id)})).filter(g=>g.items.length);
+
+  const headline = !all.length ? 'Noch nichts geplant'
+    : complete ? 'Perfekter Tag' : `${open} offen`;
+  const sub = !all.length ? 'Leg Habits oder eine Routine an, dann geht es los.'
+    : complete ? (streak>1?`${streak} perfekte Tage in Folge. Weiter so.`:'Alles erledigt.')
+    : done ? `${done} von ${all.length} erledigt.` : 'Noch nichts abgehakt. Fang mit dem ersten an.';
+
   $('#pageMeta').textContent = fmtLong(d);
   $('#page-today').innerHTML = `
-    <div class="daily-heading"><div><div class="eyebrow">DEIN TAG. DEIN TEMPO.</div><h1>${greetingText(d)}<span class="greeting-sun">✳</span></h1><p>Ein kleiner Schritt ist ein guter Anfang.</p></div><div class="date-controls"><button class="btn" id="dayPrev" aria-label="Vorheriger Tag">←</button>${!isToday?'<button class="btn" id="dayToday">Heute</button>':''}<button class="btn" id="dayNext" aria-label="Nächster Tag" ${isToday?'disabled':''}>→</button></div></div>
-    <section class="day-hero ${complete?'is-complete':''}">
-      <div class="hero-copy"><div class="eyebrow">${isToday?'HEUTE IST EINE NEUE CHANCE':'DEIN TAGESRÜCKBLICK'}</div><h2>${complete?'Das hast du dir gut getan.':done?'Du bist auf deinem Weg.':'Mach heute etwas für dich.'}</h2><p>${complete?'Deine geplanten Schritte sind geschafft. Genieß den Moment.':done?`${done} kleine Schritte geschafft. Jeder einzelne zählt.`:'Du musst nicht alles schaffen. Fang mit einer Sache an.'}</p><button class="hero-button" id="startRoutine">${next?(routineDone?'Routine fortsetzen':'Routine starten'):routine.length?'Routine ansehen':'Routine gestalten'} <span>↗</span></button></div>
-      <div class="progress-ring" style="--progress:${percent}%" role="img" aria-label="${done} von ${all.length} Schritten erledigt"><div><strong>${complete?'✓':done+'<small> / '+all.length+'</small>'}</strong><span>${complete?'Geschafft':'kleine Schritte'}</span></div></div>
+    <div class="today-head">
+      <div><div class="eyebrow">${isToday?'HEUTE':'RÜCKBLICK · '+escapeHtml(fmtLong(d).toUpperCase())}</div><h1>${headline}</h1><p>${sub}</p></div>
+      <div class="date-controls"><button class="btn" id="dayPrev" aria-label="Vorheriger Tag">←</button>${!isToday?'<button class="btn" id="dayToday">Heute</button>':''}<button class="btn" id="dayNext" aria-label="Nächster Tag" ${isToday?'disabled':''}>→</button></div>
+    </div>
+    <section class="score-card ${complete?'is-complete':''}">
+      <div class="progress-ring" style="--progress:${percent}%" role="img" aria-label="${done} von ${all.length} erledigt"><div><strong>${complete?'✓':percent+'<small>%</small>'}</strong><span>${done} / ${all.length}</span></div></div>
+      <div class="score-stats">
+        <div class="score-stat"><strong>🔥 ${streak}</strong><span>${streak===1?'perfekter Tag':'perfekte Tage'} in Folge</span></div>
+        <div class="score-stat"><strong>${best}</strong><span>Rekord</span></div>
+        <div class="score-stat"><strong>${perfectDays}/7</strong><span>perfekt diese Woche</span></div>
+      </div>
+      <div class="week-days">${week.map((date,i)=>weekDayCell(date,i,key)).join('')}</div>
     </section>
-    <div class="week-strip"><div><strong>Deine Woche</strong><span>${activeDays} ${activeDays===1?'Tag':'Tage'} für dich</span></div><div class="week-days">${week.map((date,i)=>{const k=dkey(date),x=getDay(k),active=Object.values(x.done).some(Boolean)||x.mood||journalFilled(x)||(x.focus||'').trim();return `<button class="week-day ${k===key?'selected':''}" data-date="${k}" ${k>todayKey()?'disabled':''} aria-label="${fmtLong(date)}${active?', aktiv':''}" aria-pressed="${k===key}"><span>${['M','D','M','D','F','S','S'][i]}</span><b class="${active?'has-activity':''}">${active?'✓':date.getDate()}</b></button>`;}).join('')}</div></div>
+    ${routineSession?`<section class="routine-player card"><div class="section-head"><span class="eyebrow">ROUTINE · ${routineDone+(next?1:0)} / ${routine.length}</span><button class="btn btn-sm" id="closeRoutine" aria-label="Routine-Modus schließen">✕</button></div><div class="player-emoji">${next?escapeHtml(next.emoji):'🏁'}</div><h2>${next?escapeHtml(next.name):'Routine geschafft'}</h2>${next?'<button class="btn btn-primary" id="completeStep">Erledigt · weiter →</button>':'<button class="btn btn-primary" id="finishRoutine">Fertig</button>'}</section>`:''}
     <div class="daily-grid"><div class="daily-primary">
-      ${routineSession?`<section class="routine-player card"><div class="section-head"><span class="eyebrow">EIN SCHRITT NACH DEM ANDEREN</span><button class="btn btn-sm" id="closeRoutine" aria-label="Routine-Modus schließen">✕</button></div><div class="player-emoji">${next?escapeHtml(next.emoji):'🌿'}</div><h2>${next?escapeHtml(next.name):'Zeit für deinen Tag.'}</h2><p>${next?`${routineDone} von ${routine.length} erledigt. Bleib bei diesem einen Schritt.`:'Deine Morgenroutine ist geschafft. Gut gemacht.'}</p>${next?'<button class="btn btn-primary" id="completeStep">Erledigt · weiter →</button>':'<button class="btn btn-primary" id="finishRoutine">Zur Tagesübersicht</button>'}</section>`:''}
-      <section class="section"><div class="section-head"><h2 class="section-title">Dein Morgenritual</h2><span class="count-pill">${routineDone} / ${routine.length}</span></div><div class="card">${routine.length?routine.map(i=>checkRow(i,day)).join(''):'<div class="card-pad">Wie möchtest du starten? <button class="btn" data-goto="settings">Routine anlegen →</button></div>'}</div></section>
-      <section class="section"><div class="section-head"><h2 class="section-title">Raum für gute Gewohnheiten</h2><button class="text-button" data-goto="habits">Alle ansehen ↗</button></div><div class="card">${habits.length?habits.map(i=>checkRow(i,day)).join(''):'<div class="card-pad">Heute ist hier nichts mehr offen. Zeit für etwas Schönes.</div>'}</div></section>
+      ${ints.length?`<section class="section due-section"><div class="section-head"><h2 class="section-title">🔁 Fällig</h2><span class="count-pill">${intOpen?intOpen+' offen':'erledigt'}</span></div><div class="card">${ints.map(intervalTodayRow).join('')}</div></section>`:''}
+      ${groups.length?groups.map(g=>{
+        const gd=g.items.filter(i=>day.done[i.doneKey]).length;
+        const isRoutine=g.id==='morning'&&routine.length;
+        const action=isRoutine&&isToday&&next&&!routineSession?`<button class="text-button" id="startRoutine">${routineDone?'Routine fortsetzen':'Routine starten'} →</button>`:'';
+        return `<section class="section slot-section ${isToday&&g.id===nowSlot?'is-now':''}"><div class="section-head"><h2 class="section-title">${g.icon} ${g.label}${isToday&&g.id===nowSlot?' <span class="now-tag">jetzt</span>':''}</h2><div class="slot-meta">${action}<span class="count-pill">${gd} / ${g.items.length}</span></div></div><div class="card">${g.items.map(i=>checkRow(i,day)).join('')}</div></section>`;
+      }).join(''):`<div class="card card-pad empty-today">Noch keine Habits. <button class="btn btn-sm" data-goto="habits">Habit anlegen →</button></div>`}
     </div><aside class="daily-secondary">
-      <section class="checkin card"><div class="eyebrow">KURZ BEI DIR ANKOMMEN</div><h2>Wie geht’s dir?</h2><div class="mood-row" id="moodRow">${['😣','😕','😐','🙂','😄'].map((m,i)=>`<button class="mood-btn ${day.mood===i+1?'active':''}" data-mood="${i+1}" aria-label="${['Sehr schlecht','Nicht so gut','Neutral','Gut','Sehr gut'][i]}" aria-pressed="${day.mood===i+1}">${m}</button>`).join('')}</div><p class="mood-caption">${day.mood?['Es darf auch schwere Tage geben.','Heute darf es etwas weniger sein.','Danke fürs Einchecken.','Schön, dass es dir gut geht.','Nimm dieses Gefühl mit in den Tag.'][day.mood-1]:'Alles darf da sein.'}</p><div class="focus-divider"></div><label class="eyebrow" for="focusInput">DEIN FOKUS</label><input type="text" id="focusInput" value="${escapeAttr(day.focus||'')}" placeholder="Was zählt heute wirklich?"></section>
-      <section class="quick-links"><div class="eyebrow">DEIN LEBEN IM BLICK</div>${[{id:'body',symbol:'↗',title:'Körper & Entwicklung',sub:'Ein Update für dich'},{id:'intervals',symbol:'↻',title:'Wann war das zuletzt?',sub:'Deine Intervalle im Blick'},{id:'finance',symbol:'€',title:'Finanzen',sub:'Klarheit für deinen Monat'}].map(x=>`<button class="quick-link" data-goto="${x.id}"><span class="quick-symbol">${x.symbol}</span><span><strong>${x.title}</strong><small>${x.sub}</small></span><span>↗</span></button>`).join('')}</section>
-      <div class="gentle-note">✳<p>Regelmäßig ist besser als perfekt.<br>Schön, dass du da bist.</p></div>
-    </aside></div><div class="daily-feedback" role="status" aria-live="polite">${escapeHtml(dailyFeedback)}</div>${backupBanner()}`;
-  const changeDate = date=>{viewDate=dkey(date)===todayKey()?null:date;routineSession=false;dailyFeedback='';renderToday();};
+      <section class="checkin card"><div class="section-head"><h2 class="section-title">Check-in</h2></div><div class="mood-row" id="moodRow">${['😣','😕','😐','🙂','😄'].map((m,i)=>`<button class="mood-btn ${day.mood===i+1?'active':''}" data-mood="${i+1}" aria-label="${['Sehr schlecht','Nicht so gut','Neutral','Gut','Sehr gut'][i]}" aria-pressed="${day.mood===i+1}">${m}</button>`).join('')}</div><label class="eyebrow focus-label" for="focusInput">FOKUS</label><input type="text" id="focusInput" value="${escapeAttr(day.focus||'')}" placeholder="Die eine Sache, die heute zählt"></section>
+    </aside></div>${backupBanner()}`;
+  const changeDate = date=>{viewDate=dkey(date)===todayKey()?null:date;routineSession=false;renderToday();};
   $('#dayPrev').onclick=()=>changeDate(addDays(d,-1));
   $('#dayNext').onclick=()=>{if(!isToday)changeDate(addDays(d,1));};
   if($('#dayToday'))$('#dayToday').onclick=()=>changeDate(new Date());
   $$('.week-day').forEach(b=>b.onclick=()=>changeDate(parseDkey(b.dataset.date)));
   $$('#moodRow .mood-btn').forEach(b=>b.onclick=()=>{day.mood=day.mood===+b.dataset.mood?null:+b.dataset.mood;debouncedSave();renderToday();$('#moodRow [data-mood="'+b.dataset.mood+'"]').focus();});
   $('#focusInput').oninput=e=>{day.focus=e.target.value;debouncedSave();};
-  $('#startRoutine').onclick=()=>{if(!routine.length){switchPage('settings');return;}routineSession=true;renderToday();$('.routine-player').scrollIntoView({behavior:'smooth',block:'center'});($('#completeStep')||$('#finishRoutine')).focus({preventScroll:true});};
-  if($('#closeRoutine'))$('#closeRoutine').onclick=()=>{routineSession=false;renderToday();$('#startRoutine').focus();};
+  if($('#startRoutine'))$('#startRoutine').onclick=()=>{routineSession=true;renderToday();$('.routine-player').scrollIntoView({behavior:'smooth',block:'center'});($('#completeStep')||$('#finishRoutine')).focus({preventScroll:true});};
+  if($('#closeRoutine'))$('#closeRoutine').onclick=()=>{routineSession=false;renderToday();};
   if($('#finishRoutine'))$('#finishRoutine').onclick=$('#closeRoutine').onclick;
-  if($('#completeStep'))$('#completeStep').onclick=()=>{setDone(key,next.doneKey,true);dailyFeedback='✓ '+next.name+' — ein guter Schritt für dich.';save();renderToday();($('#completeStep')||$('#finishRoutine')).focus({preventScroll:true});};
+  if($('#completeStep'))$('#completeStep').onclick=()=>{setDone(key,next.doneKey,true);save();renderToday();($('#completeStep')||$('#finishRoutine')).focus({preventScroll:true});};
   bindCheckRows($('#page-today'),key);
+  $$('#page-today [data-intquick]').forEach(el=>{
+    el.onkeydown=e=>{ if(e.key===' '||e.key==='Enter'){e.preventDefault();el.click();} };
+    el.onclick=()=>quickLogInterval(el.dataset.intquick);
+  });
   $$('#page-today [data-goto]').forEach(b=>b.onclick=()=>switchPage(b.dataset.goto));
   if($('#backupNow'))$('#backupNow').onclick=exportData;
 }
@@ -1047,13 +1162,13 @@ function checkRow(item, day) {
     const h = item.habit;
     if (isPerWeek(h)) {
       const wc = habitWeekCount(h, viewDate||new Date()), N = h.freq.perWeek, met = wc>=N;
-      sub = `<div class="check-sub"><span class="${met?'streak-badge':''}">${wc}/${N} diese Woche${met?' ✓':''}</span></div>`;
+      sub = `<span class="${met?'streak-badge':''}">${wc}/${N} diese Woche${met?' ✓':''}</span>`;
     } else {
       const s = habitStreak(h);
-      sub = `<div class="check-sub">${s>0?`<span class="streak-badge">🔥 ${s} ${s===1?'Tag':'Tage'}</span>`:'<span>Habit</span>'}</div>`;
+      sub = s>0?`<span class="streak-badge">🔥 ${s} ${s===1?'Tag':'Tage'}</span>`:'<span>Streak starten</span>';
     }
   } else {
-    sub = `<div class="check-sub"><span class="link-badge">Routine</span></div>`;
+    sub = `<span>Routine</span>`;
   }
   return `
     <div class="check-item ${checked?'checked':''}" data-key="${item.doneKey}" role="checkbox" tabindex="0" aria-checked="${checked}" aria-label="${escapeAttr(item.name)}">
@@ -1061,7 +1176,7 @@ function checkRow(item, day) {
       <span class="check-emoji">${item.emoji||'•'}</span>
       <div class="check-main">
         <div class="check-label">${escapeHtml(item.name)}</div>
-        ${sub}
+        <div class="check-sub">${sub}</div>
       </div>
     </div>`;
 }
@@ -1071,11 +1186,16 @@ function bindCheckRows(root, dateKey) {
     el.onclick = () => {
       const k = el.dataset.key;
       const cur = isDoneOn(dateKey, k);
+      const wasPerfect = isPerfect(parseDkey(dateKey));
       setDone(dateKey, k, !cur);
-      debouncedSave();
-      dailyFeedback = cur ? 'Schritt wieder geöffnet.' : '✓ Gut gemacht. Jeder kleine Schritt zählt.';
+      save();
       renderToday();
-      $$('.check-item[data-key]').find(row=>row.dataset.key===k)?.focus({preventScroll:true});
+      const row=$$('.check-item[data-key]').find(r=>r.dataset.key===k);
+      if(row){ row.focus({preventScroll:true}); if(!cur) row.classList.add('just-done'); }
+      if(!cur && !wasPerfect && isPerfect(parseDkey(dateKey))){
+        const n=perfectStreak();
+        showToast(n>1?`🔥 Perfekter Tag. ${n} in Folge.`:'🔥 Perfekter Tag.');
+      }
     };
   });
 }
@@ -1118,7 +1238,7 @@ function renderHabits() {
           <div class="check-label">${escapeHtml(h.name)}</div>
           <div class="check-sub">
             ${streak>0?`<span class="streak-badge">🔥 ${streak}${su}</span>`:''}
-            <span>${freqLabel}</span>
+            <span>${freqLabel} · ${SLOTS.find(x=>x.id===habitSlot(h)).label}</span>
             ${pw?`<span>· ${wc}/${h.freq.perWeek} diese Woche</span>`:''}
             ${best>0?`<span>· Rekord ${best}${su}</span>`:''}
             ${(!due&&!pw)?'<span>· heute frei</span>':''}
@@ -1161,7 +1281,7 @@ function renderHabits() {
       e.stopPropagation();
       const cur = isDoneOn(todayKey(),'h:'+id);
       setDone(todayKey(),'h:'+id,!cur);
-      debouncedSave(); renderHabits();
+      save(); renderHabits();
     };
     $('.check-label', el).onclick = () => openHabitModal(id);
     $('.check-emoji', el).onclick = () => openHabitModal(id);
@@ -1650,7 +1770,7 @@ function renderReview() {
 
 /* ---------------- INTERVALLE ---------------- */
 let intervalsView = 'list';   // 'list' oder activity-id
-let intSort = 'lang';         // 'lang' | 'kurz' | 'name'
+let intSort = 'due';          // 'due' | 'lang' | 'name'
 let editingIntId = null;
 let intLogTarget = null;
 let intLogOriginal = null;
@@ -1714,10 +1834,37 @@ function daysBetween(a,b){ const A=new Date(a.getFullYear(),a.getMonth(),a.getDa
 function intLastKey(it){ if(!it.log||!it.log.length) return null; return [...it.log].sort().pop(); }
 function intDaysSince(it){ const k=intLastKey(it); return k==null?null:daysBetween(parseDkey(k), new Date()); }
 function intAvg(it){ if(!it.log||it.log.length<2) return null; const s=[...it.log].sort(); let t=0; for(let i=1;i<s.length;i++) t+=daysBetween(parseDkey(s[i-1]),parseDkey(s[i])); return t/(s.length-1); }
-function intStatus(it){ const d=intDaysSince(it); if(d==null) return 'none'; const a=intAvg(it); if(a==null) return 'ok'; if(d>a*1.1) return 'over'; if(d>=a*0.85) return 'soon'; return 'ok'; }
-function intStColor(st){ return st==='over'?'var(--danger)':st==='soon'?'var(--warn)':'var(--success)'; }
+// Ziel-Intervall in Tagen: fest eingestellt (it.every) oder ersatzweise der Durchschnitt aus dem Verlauf.
+function intEvery(it){ const e=Math.round(+it.every); return e>0?e:null; }
+function intTarget(it){ return intEvery(it) ?? intAvg(it); }
+// Tage bis zur Fälligkeit (negativ = überfällig); null, wenn kein Ziel bekannt ist.
+function intDueIn(it){
+  const t=intTarget(it); if(t==null) return null;
+  const d=intDaysSince(it); if(d==null) return 0;
+  return Math.round(t)-d;
+}
+function intStatus(it){
+  const d=intDaysSince(it), every=intEvery(it);
+  if(d==null) return every?'due':'none';
+  if(every){ if(d>every) return 'over'; if(d===every) return 'due'; if(every-d<=Math.max(1,Math.round(every*0.15))) return 'soon'; return 'ok'; }
+  const a=intAvg(it); if(a==null) return 'ok'; if(d>a*1.1) return 'over'; if(d>=a*0.85) return 'soon'; return 'ok';
+}
+function intIsDue(it){ const s=intStatus(it); return s==='over'||s==='due'; }
+function intStColor(st){ return st==='over'?'var(--danger)':st==='due'?'var(--accent)':st==='soon'?'var(--warn)':'var(--success)'; }
+function intDueLabel(it){
+  const d=intDaysSince(it), left=intDueIn(it);
+  if(d==null) return intEvery(it)?'Noch nie eingetragen · fällig':'Noch kein Eintrag';
+  if(left==null) return 'Zuletzt '+humanAgo(d);
+  if(left<0) return `${-left} ${left===-1?'Tag':'Tage'} überfällig`;
+  if(left===0) return 'Heute fällig';
+  if(left===1) return 'Morgen fällig';
+  return `Fällig in ${humanSpan(left)}`;
+}
+function humanSpan(n){ if(n>=60) return '≈'+Math.round(n/30.44)+' Monaten'; if(n>=14) return '≈'+Math.round(n/7)+' Wochen'; return n+' Tagen'; }
 function humanAgo(d){ if(d===0) return 'heute'; if(d===1) return 'gestern'; let s='vor '+d+' Tagen'; if(d>=60) s+=' (≈'+Math.round(d/30.44)+' Mon.)'; else if(d>=14) s+=' (≈'+Math.round(d/7)+' Wo.)'; return s; }
 function humanEvery(d){ if(d>=60) return 'alle ≈'+Math.round(d/30.44)+' Monate'; if(d>=14) return 'alle ≈'+Math.round(d/7)+' Wochen'; return 'alle ≈'+Math.round(d)+' Tage'; }
+function everyLabel(e){ if(e%30===0) return e===30?'monatlich':`alle ${e/30} Monate`; if(e%7===0) return e===7?'wöchentlich':`alle ${e/7} Wochen`; return e===1?'täglich':`alle ${e} Tage`; }
+function intProgress(it){ const t=intTarget(it), d=intDaysSince(it); if(t==null||d==null) return null; return Math.max(0,Math.min(1,d/Math.max(1,t))); }
 
 function renderIntervals(){
   if(intervalsView!=='list'){
@@ -1730,51 +1877,58 @@ function renderIntervals(){
 
 function intervalsList(){
   const items=[...(data.intervals||[])];
-  $('#pageMeta').textContent=`${items.length} Aktivität${items.length===1?'':'en'}`;
+  const dueCount=items.filter(intIsDue).length;
+  $('#pageMeta').textContent=`${items.length} Aktivität${items.length===1?'':'en'}${dueCount?` · ${dueCount} fällig`:''}`;
   items.sort((a,b)=>{
     if(intSort==='name') return a.name.localeCompare(b.name);
+    if(intSort==='due'){
+      const da=intDueIn(a), db=intDueIn(b);
+      if(da==null&&db==null) return a.name.localeCompare(b.name);
+      if(da==null) return 1; if(db==null) return -1; return da-db;
+    }
     const da=intDaysSince(a), db=intDaysSince(b);
     if(da==null&&db==null) return a.name.localeCompare(b.name);
-    if(intSort==='lang'){ if(da==null) return -1; if(db==null) return 1; return db-da; }
-    else { if(da==null) return 1; if(db==null) return -1; return da-db; }
+    if(da==null) return -1; if(db==null) return 1; return db-da;
   });
+  const t=todayKey();
   const rows = items.length ? items.map(it=>{
-    const d=intDaysSince(it), st=intStatus(it);
-    const sub = d==null ? `<span class="status-ok">Noch kein Eintrag</span>`
-      : `<span class="status-${st}">Zuletzt ${humanAgo(d)}</span>`;
-    const dot = d==null ? 'var(--border-strong)' : intStColor(st);
-    return `<div class="int-entry">
-      <span class="int-dot" style="background:${dot}"></span>
+    const st=intStatus(it), p=intProgress(it), doneToday=(it.log||[]).includes(t), every=intEvery(it);
+    const meta=[intDaysSince(it)!=null&&intDueIn(it)!=null?'zuletzt '+humanAgo(intDaysSince(it)):'', every?everyLabel(every):(intAvg(it)!=null?'Ø '+humanEvery(intAvg(it)).replace('alle ',''):'kein Ziel')].filter(Boolean).join(' · ');
+    return `<div class="int-entry int-${st}">
       <span class="check-emoji">${escapeHtml(it.emoji||'•')}</span>
       <button class="int-main interval-open" data-intopen="${it.id}" aria-label="${escapeAttr(it.name)}: Verlauf ansehen">
         <div class="int-name">${escapeHtml(it.name)}</div>
-        <div class="int-sub">${sub}</div>
+        <div class="int-sub"><span class="status-${doneToday?'ok':st}">${doneToday?'Heute erledigt':intDueLabel(it)}</span><span class="int-meta"> · ${escapeHtml(meta)}</span></div>
+        ${p!=null?`<div class="int-bar"><i style="width:${Math.round(p*100)}%;background:${intStColor(st)}"></i></div>`:''}
       </button>
-      <button class="btn interval-record" data-intdone="${it.id}" aria-label="${escapeAttr(it.name)}: Erledigt eintragen">${CHECK_SVG_CUR}<span>Eintragen</span></button>
+      <button class="btn interval-quick ${doneToday?'is-done':''}" data-intquick="${it.id}" aria-label="${escapeAttr(it.name)}: ${doneToday?'Eintrag von heute entfernen':'heute erledigt'}">${CHECK_SVG_CUR}<span>Heute</span></button>
+      <button class="mini-btn interval-date" data-intdone="${it.id}" aria-label="${escapeAttr(it.name)}: anderes Datum eintragen" title="Anderes Datum">📅</button>
     </div>`;
   }).join('') : `<div class="empty-state"><div class="big">🔁</div>Noch keine Aktivitäten.<br>Lege z. B. „Kontaktlinsen wechseln" an.</div>`;
 
   $('#page-intervals').innerHTML = `
     <div class="section">
       <div class="section-head"><div class="section-title">Wiederkehrende Aktivitäten</div><button class="btn btn-primary" id="addIntBtn">+ Aktivität</button></div>
-      <p class="interval-help">Mit „Eintragen“ wählst du heute, gestern oder ein beliebiges vergangenes Datum. Tippe auf eine Aktivität, um ihren Verlauf zu sehen.</p>
       <div class="interval-feedback" role="status">${escapeHtml(intervalFeedback)}</div>
       <div class="seg" id="intSortSeg" style="margin-bottom:12px;">
+        <button class="seg-btn ${intSort==='due'?'active':''}" data-s="due">Fälligkeit</button>
         <button class="seg-btn ${intSort==='lang'?'active':''}" data-s="lang">Längste her</button>
-        <button class="seg-btn ${intSort==='kurz'?'active':''}" data-s="kurz">Kürzeste her</button>
         <button class="seg-btn ${intSort==='name'?'active':''}" data-s="name">A–Z</button>
       </div>
       <div class="card">${rows}</div>
+      <p class="interval-help">„Heute“ trägt mit einem Tap ein, 📅 für ein anderes Datum. Mit einem Ziel-Intervall (unter Bearbeiten) erscheint die Aktivität automatisch auf „Heute“, sobald sie fällig ist.</p>
     </div>`;
+  intervalFeedback='';
   $('#addIntBtn').onclick=()=>openIntModal(null);
   $$('#intSortSeg .seg-btn').forEach(b=>b.onclick=()=>{ intSort=b.dataset.s; intervalsList(); });
   $$('#page-intervals [data-intopen]').forEach(el=>el.onclick=()=>{ intervalsView=el.dataset.intopen; renderIntervals(); $('#content').scrollTo(0,0); });
+  $$('#page-intervals [data-intquick]').forEach(b=>b.onclick=()=>quickLogInterval(b.dataset.intquick));
   $$('#page-intervals [data-intdone]').forEach(b=>b.onclick=()=>openIntLog(b.dataset.intdone));
 }
 
 function intervalDetail(it){
   $('#pageMeta').textContent='Aktivität';
-  const d=intDaysSince(it), avg=intAvg(it), st=intStatus(it);
+  const d=intDaysSince(it), avg=intAvg(it), st=intStatus(it), every=intEvery(it);
   const log=[...(it.log||[])].sort().reverse();
   $('#page-intervals').innerHTML = `
     <div class="section">
@@ -1785,19 +1939,18 @@ function intervalDetail(it){
       <div style="display:flex; align-items:center; gap:13px; margin-bottom:16px;">
         <span style="font-size:34px;">${escapeHtml(it.emoji||'•')}</span>
         <div><div style="font-size:20px; font-weight:650; letter-spacing:-0.01em;">${escapeHtml(it.name)}</div>
-        <div style="font-size:12.5px; margin-top:2px;" class="status-${st}">${d==null?'noch nie getrackt':'Zuletzt '+humanAgo(d)}</div></div>
+        <div style="font-size:12.5px; margin-top:2px;" class="status-${st}">${intDueLabel(it)}</div></div>
       </div>
       <div class="stat-grid">
         <div class="stat-card"><div class="big-number">${d==null?'–':d}</div><div class="label">Tage her</div></div>
-        <div class="stat-card"><div class="big-number">${avg==null?'–':Math.round(avg)}</div><div class="label">Ø Intervall (Tage)</div></div>
-        <div class="stat-card"><div class="big-number">${(it.log||[]).length}</div><div class="label">Einträge</div></div>
+        <div class="stat-card"><div class="big-number">${every?every:'–'}</div><div class="label">Ziel (Tage)</div></div>
+        <div class="stat-card"><div class="big-number">${avg==null?'–':Math.round(avg)}</div><div class="label">Ø Intervall</div></div>
       </div>
-      ${avg!=null?`<div style="text-align:center; font-size:11.5px; color:var(--text-3); margin-top:-4px;">Im Schnitt ${humanEvery(avg)}${st==='over'?' · <b style="color:var(--danger)">überfällig</b>':st==='soon'?' · <b style="color:var(--warn)">bald wieder fällig</b>':''}</div>`:''}
+      ${!every?`<div class="interval-hint">Kein Ziel-Intervall gesetzt. <button class="text-button" id="intSetTarget">Ziel festlegen →</button></div>`:''}
     </div>
 
     <div class="section">
-      <div class="section-head"><div class="section-title">Erledigt eintragen</div></div>
-      <div class="card card-pad interval-record-card"><div><strong>Wieder geschafft?</strong><p class="interval-help">Auch vergangene Tage kannst du hier nachtragen.</p></div><button class="btn btn-primary" id="intRecord">✓ Erledigt eintragen</button></div>
+      <div class="card card-pad interval-record-card"><div><strong>Wieder erledigt?</strong><p class="interval-help">Heute mit einem Tap, oder ein vergangenes Datum nachtragen.</p></div><div class="interval-record-actions"><button class="btn" id="intRecord">📅 Datum</button><button class="btn btn-primary" id="intQuick">✓ Heute</button></div></div>
       <div class="interval-feedback" role="status">${escapeHtml(intervalFeedback)}</div>
     </div>
 
@@ -1811,19 +1964,30 @@ function intervalDetail(it){
             ${gap!=null?`<span style="font-size:11px; color:var(--text-3);">+${gap} Tage</span>`:''}
             <button class="btn btn-sm" data-intdate="${k}" aria-label="Datum ${escapeAttr(k)} ändern">Ändern</button><button class="mini-btn del" data-intdel="${k}" aria-label="Eintrag vom ${escapeAttr(k)} löschen">✕</button>
           </div>`;
-        }).join('') : `<div class="card-pad" style="color:var(--text-3); font-size:13px;">Noch keine Einträge. Trage oben ein, wann du es zuletzt gemacht hast.</div>`}
+        }).join('') : `<div class="card-pad" style="color:var(--text-3); font-size:13px;">Noch keine Einträge.</div>`}
       </div>
     </div>
 
     <div class="section"><button class="btn btn-danger" id="intDelete">Aktivität löschen</button></div>
   `;
+  intervalFeedback='';
   $('#intBack').onclick=()=>{ intervalsView='list'; renderIntervals(); $('#content').scrollTo(0,0); };
   $('#intEdit').onclick=()=>openIntModal(it.id);
+  if($('#intSetTarget')) $('#intSetTarget').onclick=()=>openIntModal(it.id);
   $('#intRecord').onclick=()=>openIntLog(it.id);
+  $('#intQuick').onclick=()=>quickLogInterval(it.id);
   $$('#page-intervals [data-intdate]').forEach(b=>b.onclick=()=>openIntLog(it.id,b.dataset.intdate));
-  $$('#page-intervals [data-intdel]').forEach(b=>b.onclick=()=>{ it.log=it.log.filter(x=>x!==b.dataset.intdel); save(); renderIntervals(); });
+  $$('#page-intervals [data-intdel]').forEach(b=>b.onclick=()=>{ const before=[...it.log]; it.log=it.log.filter(x=>x!==b.dataset.intdel); save(); renderIntervals(); showToast('Eintrag gelöscht',()=>{ it.log=before; save(); renderIntervals(); }); });
   $('#intDelete').onclick=()=>{ if(confirm('Diese Aktivität und ihren Verlauf löschen?')){ data.intervals=data.intervals.filter(x=>x.id!==it.id); save(); intervalsView='list'; renderIntervals(); $('#content').scrollTo(0,0); } };
 }
+
+// Ziel-Intervall im Modal: Zahl + Einheit (Tage/Wochen/Monate, Monat = 30 Tage).
+function setIntEveryFields(every){
+  if(!every){ $('#intEveryN').value=''; $('#intEveryUnit').value='7'; return; }
+  const unit = every%30===0?30:every%7===0?7:1;
+  $('#intEveryN').value=every/unit; $('#intEveryUnit').value=String(unit);
+}
+function readIntEvery(){ const n=parseInt($('#intEveryN').value,10); if(!(n>0)) return null; return Math.min(3650, n*(+$('#intEveryUnit').value||1)); }
 
 function openIntModal(id){
   editingIntId=id;
@@ -1832,11 +1996,13 @@ function openIntModal(id){
     $('#intModalTitle').textContent='Aktivität bearbeiten';
     $('#intEmoji').value=it.emoji||''; $('#intName').value=it.name||'';
     $('#intDateField').style.display='none'; $('#intModalDelete').style.display='inline-flex';
+    setIntEveryFields(intEvery(it));
   } else {
     $('#intModalTitle').textContent='Neue Aktivität';
     $('#intEmoji').value=''; $('#intName').value='';
     $('#intDateField').style.display='block'; $('#intLastDate').value=''; $('#intLastDate').max=todayKey();
     $('#intModalDelete').style.display='none';
+    setIntEveryFields(null);
   }
   renderIntEmojiChoices();
   $('#intModal').classList.add('show');
@@ -1847,8 +2013,9 @@ function saveInt(){
   const name=$('#intName').value.trim(); if(!name){ $('#intName').focus(); return; }
   if(!editingIntId && $('#intLastDate').value && !validIntervalDate($('#intLastDate').value)){ $('#intLastDate').reportValidity(); return; }
   const emoji=firstEmoji($('#intEmoji').value)||'🔁';
-  if(editingIntId){ const it=data.intervals.find(x=>x.id===editingIntId); it.name=name; it.emoji=emoji; }
-  else { const log=[]; const ld=$('#intLastDate').value; if(ld) log.push(ld); data.intervals.push({ id:uid('i'), name, emoji, log }); }
+  const every=readIntEvery();
+  if(editingIntId){ const it=data.intervals.find(x=>x.id===editingIntId); it.name=name; it.emoji=emoji; if(every) it.every=every; else delete it.every; }
+  else { const log=[]; const ld=$('#intLastDate').value; if(ld) log.push(ld); const it={ id:uid('i'), name, emoji, log }; if(every) it.every=every; data.intervals.push(it); }
   save(); closeIntModal(); renderIntervals();
 }
 function deleteIntFromModal(){ if(editingIntId && confirm('Diese Aktivität und ihren Verlauf löschen?')){ data.intervals=data.intervals.filter(x=>x.id!==editingIntId); save(); closeIntModal(); intervalsView='list'; renderIntervals(); } }
@@ -2168,6 +2335,10 @@ function renderSettings() {
       <div class="section-head"><div class="section-title">App</div></div>
       <div class="card">
         <div class="setting-row">
+          <div><div class="label">Zähler am App-Icon</div><div class="desc" id="badgeDesc">${badgeStatusText()}</div></div>
+          <button class="btn btn-sm" id="badgeBtn" ${badgeButtonDisabled()?'disabled':''}>Aktivieren</button>
+        </div>
+        <div class="setting-row">
           <div><div class="label">Dunkles Design</div><div class="desc">Hell / Dunkel umschalten</div></div>
           <button class="btn btn-sm" id="themeToggle2">${data.meta.theme==='dark'?'☀️ Hell':'🌙 Dunkel'}</button>
         </div>
@@ -2203,11 +2374,25 @@ function renderSettings() {
   $('#addHabitBtn2').onclick=()=>openHabitModal(null);
   $('#addHabitToRoutine').onclick=addHabitToRoutine;
   $('#themeToggle2').onclick=toggleTheme;
+  $('#badgeBtn').onclick=async()=>{
+    try{ await Notification.requestPermission(); }catch(e){}
+    updateBadge(); renderSettings();
+  };
   $('#exportBtn2').onclick=exportData;
   $('#importBtn2').onclick=()=>$('#importFile').click();
   $('#mergeBtn2').onclick=()=>$('#mergeFile').click();
   $('#resetBtn').onclick=()=>{ if(confirm('Wirklich ALLE Daten löschen? Mache vorher am besten einen Export.')){ localStorage.removeItem(KEY); load(); applyTheme(); switchPage('today'); } };
 }
+
+// iOS zeigt den Badge nur bei installierter Home-Bildschirm-App und erteilter Mitteilungs-Erlaubnis.
+function badgeSupported(){ return typeof navigator!=='undefined' && 'setAppBadge' in navigator && typeof Notification!=='undefined'; }
+function badgeStatusText(){
+  if(!badgeSupported()) return 'Hier nicht verfügbar. Auf dem iPhone: App über „Zum Home-Bildschirm“ installieren und dort öffnen.';
+  if(Notification.permission==='granted') return 'Aktiv: zeigt offene Habits und fällige Intervalle von heute.';
+  if(Notification.permission==='denied') return 'Mitteilungen sind blockiert. In den iOS-Einstellungen für LifeOS erlauben.';
+  return 'Zeigt offene Habits und fällige Intervalle direkt am Icon. Braucht die Mitteilungs-Erlaubnis.';
+}
+function badgeButtonDisabled(){ return !badgeSupported() || Notification.permission!=='default'; }
 
 function moveRoutine(idx,dir){
   const j=idx+dir;
@@ -2227,7 +2412,7 @@ function addHabitToRoutine(){
 }
 
 /* ---------------- HABIT MODAL ---------------- */
-let editingHabitId=null, modalFreq='daily', modalWeekdays=[], modalRoutine='no', modalPerWeek=3;
+let editingHabitId=null, modalFreq='daily', modalWeekdays=[], modalRoutine='no', modalPerWeek=3, modalSlot='day';
 function openHabitModal(id){
   editingHabitId=id;
   const m=$('#habitModal');
@@ -2241,11 +2426,12 @@ function openHabitModal(id){
     else if(isPerWeek(h)){ modalFreq='week'; modalPerWeek=h.freq.perWeek||3; }
     else { modalFreq='custom'; modalWeekdays=[...h.freq]; }
     modalRoutine = data.routine.some(r=>r.type==='habit'&&r.habitId===id)?'yes':'no';
+    modalSlot = habitSlot(h);
     $('#habitDelete').style.display='inline-flex';
   } else {
     $('#habitModalTitle').textContent='Neuer Habit';
     $('#habitEmoji').value=''; $('#habitName').value='';
-    modalFreq='daily'; modalWeekdays=[]; modalRoutine='no'; modalPerWeek=3;
+    modalFreq='daily'; modalWeekdays=[]; modalRoutine='no'; modalPerWeek=3; modalSlot=currentSlot();
     $('#habitDelete').style.display='none';
   }
   syncHabitModalUI();
@@ -2259,6 +2445,7 @@ function syncHabitModalUI(){
   $('#pwVal').textContent = modalPerWeek;
   $$('#habitWeekdays .wd-btn').forEach(b=>b.classList.toggle('on',modalWeekdays.includes(+b.dataset.wd)));
   $$('#habitRoutineSeg .seg-btn').forEach(b=>b.classList.toggle('active',b.dataset.routine===modalRoutine));
+  $$('#habitSlotSeg .seg-btn').forEach(b=>b.classList.toggle('active',b.dataset.slot===(modalRoutine==='yes'?'morning':modalSlot)));
 }
 function closeHabitModal(){ $('#habitModal').classList.remove('show'); }
 function saveHabit(){
@@ -2271,9 +2458,9 @@ function saveHabit(){
   else freq = modalWeekdays.length?[...modalWeekdays].sort((a,b)=>a-b):'daily';
   if(editingHabitId){
     const h=habitById(editingHabitId);
-    h.name=name; h.emoji=emoji; h.freq=freq;
+    h.name=name; h.emoji=emoji; h.freq=freq; h.slot=modalRoutine==='yes'?'morning':modalSlot;
   } else {
-    const h={id:uid('h'),name,emoji,freq,createdAt:new Date().toISOString()};
+    const h={id:uid('h'),name,emoji,freq,slot:modalRoutine==='yes'?'morning':modalSlot,createdAt:new Date().toISOString()};
     data.habits.push(h);
     editingHabitId=h.id;
   }
@@ -2386,6 +2573,7 @@ function bindModals(){
   $('#pwMinus').onclick=()=>{ modalPerWeek=Math.max(1,modalPerWeek-1); syncHabitModalUI(); };
   $('#pwPlus').onclick=()=>{ modalPerWeek=Math.min(7,modalPerWeek+1); syncHabitModalUI(); };
   $$('#habitRoutineSeg .seg-btn').forEach(b=>b.onclick=()=>{ modalRoutine=b.dataset.routine; syncHabitModalUI(); });
+  $$('#habitSlotSeg .seg-btn').forEach(b=>b.onclick=()=>{ modalSlot=b.dataset.slot; if(modalSlot!=='morning') modalRoutine='no'; syncHabitModalUI(); });
   $('#habitWeekdays').onclick=(e)=>{ const b=e.target.closest('.wd-btn'); if(!b) return; const w=+b.dataset.wd; if(modalWeekdays.includes(w)) modalWeekdays=modalWeekdays.filter(x=>x!==w); else modalWeekdays.push(w); syncHabitModalUI(); };
   $('#habitName').onkeydown=(e)=>{ if(e.key==='Enter') saveHabit(); };
   // Step modal
@@ -2445,6 +2633,9 @@ function init(){
   $('#themeBtn').onclick=toggleTheme;
   switchPage('today');
   showSaved();
+  updateBadge();
+  // Beim Zurückkehren in die App: Badge und Heute-Ansicht (z. B. nach Mitternacht) aktualisieren
+  document.addEventListener('visibilitychange',()=>{ if(document.visibilityState==='visible'){ updateBadge(); if(currentPage==='today'&&!viewDate) renderToday(); } });
 }
 init();
 </script>

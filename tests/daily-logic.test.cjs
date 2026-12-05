@@ -63,3 +63,51 @@ test('custom emoji retain joined and multi-codepoint symbols',()=>{
   assert.equal(run("firstEmoji('👨‍👩‍👧‍👦 🌱')"),'👨‍👩‍👧‍👦');
   assert.equal(run("firstEmoji('🛏️')"),'🛏️');
 });
+
+test('target interval drives due status and labels',()=>{
+  const r=run(`const t=new Date();
+    const mk=(daysAgo,every)=>({id:'x'+daysAgo,name:'X',log:daysAgo==null?[]:[dkey(addDays(t,-daysAgo))],every});
+    JSON.stringify([mk(3,14),mk(13,14),mk(14,14),mk(16,14),mk(null,14),mk(null,undefined)].map(it=>[intStatus(it),intDueIn(it),intDueLabel(it)]))`);
+  assert.deepEqual(JSON.parse(r),[
+    ['ok',11,'Fällig in 11 Tagen'],
+    ['soon',1,'Morgen fällig'],
+    ['due',0,'Heute fällig'],
+    ['over',-2,'2 Tage überfällig'],
+    ['due',0,'Noch nie eingetragen · fällig'],
+    ['none',null,'Noch kein Eintrag'],
+  ]);
+});
+test('intervals without target fall back to the history average',()=>{
+  const r=run(`const t=new Date();data.intervals=[{id:'a',name:'A',log:[dkey(addDays(t,-40)),dkey(addDays(t,-30)),dkey(addDays(t,-20))]}];
+    JSON.stringify([intTarget(data.intervals[0]),intStatus(data.intervals[0])])`);
+  assert.deepEqual(JSON.parse(r),[10,'over']);
+});
+test('today shows due intervals and keeps ones logged today visible',()=>{
+  const r=run(`const t=new Date();data.intervals=[
+    {id:'due',name:'Due',log:[dkey(addDays(t,-20))],every:14},
+    {id:'ok',name:'Ok',log:[dkey(addDays(t,-2))],every:14},
+    {id:'done',name:'Done',log:[dkey(t)],every:14},
+    {id:'free',name:'Free',log:[dkey(t)]}];
+    intervalsForToday().map(i=>i.id).join(',')`);
+  assert.equal(r,'due,done');
+});
+test('habits are grouped by slot, routine items belong to the morning',()=>{
+  const r=run(`data.habits[1].slot='evening';data.habits.push({id:'c',name:'Dehnen',freq:'daily'});
+    const x=dailyItems(new Date(2026,8,7));JSON.stringify([...x.routine,...x.habits].map(i=>i.slot))`);
+  assert.deepEqual(JSON.parse(r),['morning','morning','evening','day']);
+});
+test('perfect-day streak counts back from today or yesterday',()=>{
+  const r=run(`data.habits=[{id:'b',name:'Lesen',freq:'daily'}];data.routine=[];
+    const t=new Date();for(let i=1;i<=3;i++) data.days[dkey(addDays(t,-i))]={done:{'h:b':true}};
+    data.days[dkey(addDays(t,-5))]={done:{'h:b':true}};
+    const before=perfectStreak(t);setDone(dkey(t),'h:b',true);
+    JSON.stringify([before,perfectStreak(t),perfectBest(t)])`);
+  assert.deepEqual(JSON.parse(r),[3,4,4]);
+});
+test('badge count adds open habits and open due intervals',()=>{
+  const r=run(`const t=new Date();data.habits=[{id:'b',name:'Lesen',freq:'daily'}];data.routine=[{id:'s',type:'step',name:'Wasser'}];
+    setDone(dkey(t),'s:s',true);
+    data.intervals=[{id:'i',name:'Bett',log:[dkey(addDays(t,-30))],every:14},{id:'j',name:'Auto',log:[dkey(t)],every:14}];
+    openCountToday()`);
+  assert.equal(r,2);
+});
