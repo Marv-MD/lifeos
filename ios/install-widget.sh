@@ -7,7 +7,7 @@ if [ ! -d LifeOSWidget ]; then
   echo "Ordner ios/App/LifeOSWidget fehlt. Erst in Xcode das Widget-Target „LifeOSWidget“ anlegen (siehe ios/README.md)."
   exit 1
 fi
-cp WidgetSources/LifeOSWidget.swift WidgetSources/LifeOSWidgetBundle.swift LifeOSWidget/
+cp WidgetSources/LifeOSWidget.swift WidgetSources/LifeOSWidgetBundle.swift WidgetSources/PrivacyInfo.xcprivacy LifeOSWidget/
 for f in AppIntent.swift LifeOSWidgetControl.swift LifeOSWidgetLiveActivity.swift; do
   if [ -f "LifeOSWidget/$f" ]; then
     rm "LifeOSWidget/$f"
