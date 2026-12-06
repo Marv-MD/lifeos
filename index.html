@@ -985,8 +985,9 @@ function renderPage(page) {
 
 
 /* ---------------- SYNC & PUSH (Supabase, Projekt „daheim“, Schema lifeos) ----------------
-   Synchronisiert werden Habits, Routine, Intervalle, Erinnerungs-Einstellungen sowie je Tag
-   Häkchen, Stimmung und Fokus. Journal, Weekly Review, Körper und Finanzen bleiben lokal.
+   Synchronisiert wird alles: Habits, Routine, Intervalle, Erinnerungs-Einstellungen, je Tag
+   Häkchen, Stimmung, Fokus und Journal, Weekly Reviews, Finanz-Monate und Körper-Updates.
+   Körperfotos liegen im privaten Storage-Bucket „lifeos-photos“, in der Datenbank nur ihr Pfad.
    Jedes Stück („chunk“) wird einzeln abgeglichen; die neuere Änderung gewinnt. Beim ersten
    Abgleich eines Geräts gewinnt der Stand in der Cloud. */
 const SB_URL = 'https://bfgywbsfkjsxdmghtzsw.supabase.co';
@@ -1010,12 +1011,37 @@ function stable(v){
 function strHash(s){ let h=5381; for(let i=0;i<s.length;i++) h=((h<<5)+h+s.charCodeAt(i))|0; return (h>>>0).toString(36)+'.'+s.length; }
 const chunkHash = v => strHash(stable(v));
 
+const PHOTO_BUCKET='lifeos-photos', PHOTO_PENDING='__upload__';
+const WEEK_FIELDS=['oneThing','wins','hard','learning','change'];
+function journalHasContent(j){ return !!(j && ((j.highlight||'').trim() || (j.notes||'').trim() || (j.gratitude||[]).some(g=>(g||'').trim()))); }
 function dayChunk(x){
   const v={ done:{} };
   Object.keys((x&&x.done)||{}).forEach(k=>{ if(x.done[k]) v.done[k]=true; });
   if(x&&x.mood) v.mood=x.mood;
   if(x&&(x.focus||'').trim()) v.focus=x.focus;
+  if(x&&journalHasContent(x.journal)) v.journal={ highlight:x.journal.highlight||'', gratitude:[...(x.journal.gratitude||[])].slice(0,3).map(g=>g||''), notes:x.journal.notes||'' };
   return v;
+}
+function weekChunk(w){
+  if(!w) return { deleted:true };
+  const v={}; WEEK_FIELDS.forEach(f=>{ if((w[f]||'').trim()) v[f]=w[f]; });
+  const c={}; Object.keys(w.checks||{}).forEach(k=>{ if(w.checks[k]) c[k]=true; });
+  if(Object.keys(c).length) v.checks=c;
+  if(w.completedAt) v.completedAt=w.completedAt;
+  return v;
+}
+function finChunk(m){ return m ? { cash:m.cash??'', depots:m.depots??'', wallets:m.wallets??'', note:m.note||'' } : { deleted:true }; }
+// Foto-Referenz für die Cloud: Pfad im Bucket, oder PHOTO_PENDING, solange das Foto noch nicht hochgeladen ist.
+function photoRef(e,pose){
+  const src=e.photos&&e.photos[pose]; if(!src) return null;
+  if(src.startsWith('sb:')) return src.slice(3);
+  const r=e.photoRefs&&e.photoRefs[pose];
+  return r && r.h===strHash(src) ? r.path : PHOTO_PENDING;
+}
+function bodyChunk(e){
+  if(!e) return { deleted:true };
+  const photos={}; POSES.forEach(p=>{ photos[p.id]=photoRef(e,p.id); });
+  return { date:e.date, weight:e.weight??'', kfa:e.kfa??'', measures:{...(e.measures||{})}, note:e.note||'', photos };
 }
 function chunkFor(k){
   if(k==='habits') return data.habits||[];
@@ -1023,12 +1049,18 @@ function chunkFor(k){
   if(k==='intervals') return data.intervals||[];
   if(k==='push') return pushCfg();
   if(k.startsWith('day:')) return dayChunk(data.days[k.slice(4)]);
+  if(k.startsWith('week:')) return weekChunk((data.weeks||{})[k.slice(5)]);
+  if(k.startsWith('fin:')) return finChunk(((data.finance||{}).months||{})[k.slice(4)]);
+  if(k.startsWith('body:')) return bodyChunk((data.body||[]).find(b=>b.id===k.slice(5)));
   return null;
 }
 function chunkKeys(meta){
   const keys=new Set(['habits','routine','intervals','push']);
-  for(const [k,x] of Object.entries(data.days||{})){ const c=dayChunk(x); if(Object.keys(c.done).length||c.mood||c.focus) keys.add('day:'+k); }
-  Object.keys(meta.hashes).forEach(k=>keys.add(k)); // auch geleerte Tage nachziehen
+  for(const [k,x] of Object.entries(data.days||{})){ const c=dayChunk(x); if(Object.keys(c.done).length||c.mood||c.focus||c.journal) keys.add('day:'+k); }
+  for(const [k,w] of Object.entries(data.weeks||{})){ if(Object.keys(weekChunk(w)).length) keys.add('week:'+k); }
+  Object.keys((data.finance&&data.finance.months)||{}).forEach(k=>keys.add('fin:'+k));
+  (data.body||[]).forEach(b=>keys.add('body:'+b.id));
+  Object.keys(meta.hashes).forEach(k=>keys.add(k)); // auch geleerte oder gelöschte Einträge nachziehen
   return [...keys];
 }
 function applyChunk(k,v){
@@ -1038,7 +1070,35 @@ function applyChunk(k,v){
   else if(k==='push') data.meta.push={ ...PUSH_DEFAULTS, ...(v||{}) };
   else if(k.startsWith('day:')){
     const dk=k.slice(4), cur=data.days[dk]||{};
-    data.days[dk]={ ...cur, done:{...((v&&v.done)||{})}, mood:(v&&v.mood)||null, focus:(v&&v.focus)||'' };
+    const next={ ...cur, done:{...((v&&v.done)||{})}, mood:(v&&v.mood)||null, focus:(v&&v.focus)||'' };
+    // Ältere App-Versionen senden kein Journal: dann das lokale behalten statt es zu löschen.
+    if(v&&v.journal) next.journal={ highlight:v.journal.highlight||'', gratitude:[0,1,2].map(i=>(v.journal.gratitude||[])[i]||''), notes:v.journal.notes||'' };
+    data.days[dk]=next;
+  }
+  else if(k.startsWith('week:')){
+    const wk=k.slice(5); data.weeks=data.weeks||{};
+    if(!v||v.deleted) delete data.weeks[wk];
+    else data.weeks[wk]={ oneThing:'', wins:'', hard:'', learning:'', change:'', ...v, checks:{...(v.checks||{})} };
+  }
+  else if(k.startsWith('fin:')){
+    const ym=k.slice(4); data.finance=data.finance||{months:{}}; data.finance.months=data.finance.months||{};
+    if(!v||v.deleted) delete data.finance.months[ym];
+    else data.finance.months[ym]={ cash:v.cash??'', depots:v.depots??'', wallets:v.wallets??'', note:v.note||'' };
+  }
+  else if(k.startsWith('body:')){
+    const id=k.slice(5); data.body=data.body||[];
+    const idx=data.body.findIndex(b=>b.id===id);
+    if(!v||v.deleted){ if(idx>=0) data.body.splice(idx,1); return; }
+    const cur=idx>=0?data.body[idx]:null;
+    const photos={}, photoRefs={};
+    POSES.forEach(p=>{
+      const path=v.photos&&v.photos[p.id];
+      if(!path){ photos[p.id]=null; return; }
+      if(cur && photoRef(cur,p.id)===path){ photos[p.id]=cur.photos[p.id]; if(cur.photoRefs&&cur.photoRefs[p.id]) photoRefs[p.id]=cur.photoRefs[p.id]; }
+      else photos[p.id]='sb:'+path; // wird bei Bedarf aus dem Bucket geladen
+    });
+    const entry={ id, date:v.date, weight:v.weight??'', kfa:v.kfa??'', measures:{...(v.measures||{})}, note:v.note||'', photos, photoRefs };
+    if(idx>=0) data.body[idx]=entry; else data.body.push(entry);
   }
 }
 // Merkt sich, seit wann ein Stück lokal geändert ist (Zeitstempel für „neuere Änderung gewinnt“).
@@ -1065,7 +1125,7 @@ function mergeRemote(rows, meta, first){
 }
 function pendingItems(meta){
   return chunkKeys(meta).map(k=>({ k, v:chunkFor(k) })).map(x=>({ ...x, h:chunkHash(x.v) }))
-    .filter(x=>x.h!==meta.hashes[x.k])
+    .filter(x=>x.h!==meta.hashes[x.k] && !stable(x.v).includes(PHOTO_PENDING))
     .map(x=>({ key:x.k, value:x.v, client_ts:new Date(meta.mtimes[x.k]||Date.now()).toISOString(), h:x.h }));
 }
 
@@ -1107,6 +1167,54 @@ async function signOut(){
   lsSet(AUTH_KEY,null); lsSet(SYNC_KEY,null);
 }
 
+function userId(){
+  const a=getAuth(); if(!a) return null;
+  try{ return JSON.parse(atob(a.access_token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/'))).sub; }catch(e){ return null; }
+}
+async function uploadPendingPhotos(){
+  const uid=userId(); if(!uid) return 0;
+  let n=0, failed=0;
+  for(const e of data.body||[]) for(const p of POSES){
+    if(photoRef(e,p.id)!==PHOTO_PENDING) continue;
+    try{
+      const src=e.photos[p.id], h=strHash(src);
+      const path=`${uid}/${e.id}-${p.id}-${h.replace(/[^a-z0-9]/gi,'')}.jpg`;
+      const blob=await (await fetch(src)).blob();
+      const r=await fetch(`${SB_URL}/storage/v1/object/${PHOTO_BUCKET}/${path}`, { method:'POST',
+        headers:{ apikey:SB_KEY, Authorization:'Bearer '+(await accessToken()), 'x-upsert':'true', 'Content-Type':'image/jpeg' }, body:blob });
+      if(!r.ok) throw new Error('HTTP '+r.status);
+      e.photoRefs={ ...(e.photoRefs||{}), [p.id]:{ path, h } }; n++;
+    }catch(err){ failed++; console.warn('Foto-Upload', err); }
+  }
+  if(n){ try{ localStorage.setItem(KEY, JSON.stringify(data)); }catch(e){} }
+  if(failed) throw new Error(`${failed} Foto${failed===1?'':'s'} nicht hochgeladen, neuer Versuch beim nächsten Sync`);
+  return n;
+}
+// Fotos von anderen Geräten („sb:<pfad>“) erst beim Anzeigen aus dem privaten Bucket laden.
+const photoCache=new Map();
+function photoAttr(src){
+  if(!src) return '';
+  if(!src.startsWith('sb:')) return `src="${escapeAttr(src)}"`;
+  const path=src.slice(3), cached=photoCache.get(path);
+  return cached&&typeof cached==='string' ? `src="${cached}"` : `src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" data-sbphoto="${escapeAttr(path)}" class="photo-loading"`;
+}
+function hydratePhotos(root){
+  $$('img[data-sbphoto]', root).forEach(img=>{
+    const path=img.dataset.sbphoto;
+    let job=photoCache.get(path);
+    if(!job || typeof job!=='string' && !job.then){
+      job=(async()=>{
+        const r=await fetch(`${SB_URL}/storage/v1/object/authenticated/${PHOTO_BUCKET}/${path}`, { headers:{ apikey:SB_KEY, Authorization:'Bearer '+(await accessToken()) } });
+        if(!r.ok) throw new Error('HTTP '+r.status);
+        const url=URL.createObjectURL(await r.blob()); photoCache.set(path,url); return url;
+      })();
+      job.catch(()=>photoCache.delete(path));
+      photoCache.set(path,job);
+    }
+    Promise.resolve(job).then(url=>{ img.src=url; img.classList.remove('photo-loading'); img.removeAttribute('data-sbphoto'); }).catch(()=>{ img.alt='Foto nicht geladen'; });
+  });
+}
+
 function scheduleSync(ms=1500){ if(!getAuth()) return; clearTimeout(syncTimer); syncTimer=setTimeout(syncNow, ms); }
 async function syncNow(){
   if(!getAuth() || typeof fetch==='undefined') return;
@@ -1118,6 +1226,8 @@ async function syncNow(){
     const rows=await rpc('lifeos_pull', { since:meta.lastPull||null }) || [];
     const changed=mergeRemote(rows, meta, first);
     rows.forEach(r=>{ if(!meta.lastPull || r.updated_at>meta.lastPull) meta.lastPull=r.updated_at; });
+    let photoError='';
+    try{ await uploadPendingPhotos(); }catch(e){ photoError=e.message; }
     const items=pendingItems(meta);
     for(let i=0;i<items.length;i+=200){
       const batch=items.slice(i,i+200);
@@ -1127,7 +1237,7 @@ async function syncNow(){
     if(!meta.lastPull) meta.lastPull='1970-01-01T00:00:00Z';
     meta.lastSyncAt=Date.now();
     lsSet(SYNC_KEY, meta);
-    syncError='';
+    syncError=photoError;
     if(changed){
       localStorage.setItem(KEY, JSON.stringify(data));
       updateBadge();
@@ -1173,7 +1283,7 @@ function syncSettingsHtml(){
   const a=getAuth(), meta=syncMeta(), cfg=pushCfg();
   if(!a) return `
     <div class="setting-row sync-login">
-      <div><div class="label">Sync & Erinnerungen</div><div class="desc">Mit deinem daheim-Login anmelden. Synchronisiert Habits, Routine, Intervalle, Häkchen, Stimmung und Fokus zwischen deinen Geräten und schützt vor Datenverlust. Journal, Review, Körper und Finanzen bleiben auf dem Gerät.</div></div>
+      <div><div class="label">Sync & Erinnerungen</div><div class="desc">Mit deinem daheim-Login anmelden. Synchronisiert alles zwischen deinen Geräten und schützt vor Datenverlust: Habits, Intervalle, Journal, Weekly Review, Finanzen und Körper-Updates. Fotos liegen in einem privaten Speicher, nur für dich.</div></div>
     </div>
     <form class="sync-form" id="syncLoginForm">
       <input type="email" id="syncEmail" autocomplete="username" placeholder="E-Mail" required>
@@ -1364,6 +1474,7 @@ function renderToday() {
       </div>
       <div class="week-days">${week.map((date,i)=>weekDayCell(date,i,key)).join('')}</div>
     </section>
+    ${isToday&&pendingReview()?(()=>{const pr=pendingReview();return `<button class="review-nudge" id="reviewNudge" type="button"><span class="rn-icon">📝</span><span class="rn-text"><b>${pr.last?`Weekly Review KW ${pr.week} noch offen`:'Zeit für dein Weekly Review'}</b><span>${reviewStreak()>0?`🔥 ${reviewStreak()} ${reviewStreak()===1?'Woche':'Wochen'} in Folge. Halte die Serie.`:'5 Minuten Rückblick, dann gibt es eine kleine Feier.'}</span></span><span class="rn-go">→</span></button>`;})():''}
     ${routineSession?`<section class="routine-player card"><div class="section-head"><span class="eyebrow">ROUTINE · ${routineDone+(next?1:0)} / ${routine.length}</span><button class="btn btn-sm" id="closeRoutine" aria-label="Routine-Modus schließen">✕</button></div><div class="player-emoji">${next?escapeHtml(next.emoji):'🏁'}</div><h2>${next?escapeHtml(next.name):'Routine geschafft'}</h2>${next?'<button class="btn btn-primary" id="completeStep">Erledigt · weiter →</button>':'<button class="btn btn-primary" id="finishRoutine">Fertig</button>'}</section>`:''}
     <div class="daily-grid"><div class="daily-primary">
       ${ints.length?`<section class="section due-section"><div class="section-head"><h2 class="section-title">🔁 Fällig</h2><span class="count-pill">${intOpen?intOpen+' offen':'erledigt'}</span></div><div class="card">${ints.map(intervalTodayRow).join('')}</div></section>`:''}
@@ -1393,6 +1504,7 @@ function renderToday() {
     el.onclick=()=>quickLogInterval(el.dataset.intquick);
   });
   $$('#page-today [data-goto]').forEach(b=>b.onclick=()=>switchPage(b.dataset.goto));
+  if($('#reviewNudge'))$('#reviewNudge').onclick=()=>{ const pr=pendingReview(); reviewWeek=pr?{year:pr.year,week:pr.week,key:pr.key}:null; switchPage('review'); };
   if($('#backupNow'))$('#backupNow').onclick=exportData;
 }
 
@@ -1610,7 +1722,7 @@ function bodyListView() {
     const nPhotos = e.photos ? Object.values(e.photos).filter(Boolean).length : 0;
     if (nPhotos) parts.push(`📷 ${nPhotos}`);
     return `<div class="body-entry" data-bopen="${e.id}">
-      ${thumb?`<img class="body-thumb" src="${thumb}" alt="">`:`<div class="body-thumb empty">📷</div>`}
+      ${thumb?`<img class="body-thumb" ${photoAttr(thumb)} alt="">`:`<div class="body-thumb empty">📷</div>`}
       <div class="body-entry-main">
         <div class="je-date">${fmtLong(parseDkey(e.date))}</div>
         <div class="je-preview">${parts.join(' · ')||'Keine Werte'}</div>
@@ -1635,6 +1747,7 @@ function bodyListView() {
   const cmp=$('#cmpBtn'); if(cmp) cmp.onclick=()=>{ bodyView='compare'; renderBody(); $('#content').scrollTo(0,0); };
   $$('#page-body [data-bopen]').forEach(el=> el.onclick=()=>{ bodyView=el.dataset.bopen; renderBody(); $('#content').scrollTo(0,0); });
   if (charts) drawBodyChart();
+  hydratePhotos($('#page-body'));
 }
 
 function bodyCompareView(){
@@ -1651,8 +1764,8 @@ function bodyCompareView(){
     const a=A.photos&&A.photos[p.id], b=B.photos&&B.photos[p.id];
     if(!a && !b) return '';
     return `<div style="margin-bottom:6px;"><div class="cmp-pose">${p.label}</div><div class="cmp-pair">
-      <div>${a?`<img src="${a}">`:`<div class="cmp-empty">kein Foto</div>`}<div class="cmp-date">${dlabel(A)}</div></div>
-      <div>${b?`<img src="${b}">`:`<div class="cmp-empty">kein Foto</div>`}<div class="cmp-date">${dlabel(B)}</div></div>
+      <div>${a?`<img ${photoAttr(a)} alt="">`:`<div class="cmp-empty">kein Foto</div>`}<div class="cmp-date">${dlabel(A)}</div></div>
+      <div>${b?`<img ${photoAttr(b)} alt="">`:`<div class="cmp-empty">kein Foto</div>`}<div class="cmp-date">${dlabel(B)}</div></div>
     </div></div>`;
   }).join('');
 
@@ -1685,6 +1798,7 @@ function bodyCompareView(){
   $('#cmpBack').onclick=()=>{ bodyView='list'; renderBody(); $('#content').scrollTo(0,0); };
   $('#cmpSelA').onchange=(e)=>{ bodyCmpA=e.target.value; bodyCompareView(); };
   $('#cmpSelB').onchange=(e)=>{ bodyCmpB=e.target.value; bodyCompareView(); };
+  hydratePhotos($('#page-body'));
 }
 
 function addBodyEntry() {
@@ -1711,7 +1825,7 @@ function bodyEditView(e) {
       return `<div class="photo-tile filled" data-pose="${p.id}">
         <span class="pose-label">${p.label}</span>
         <button class="photo-remove" data-rmphoto="${p.id}">✕</button>
-        <img src="${src}" alt="${p.label}">
+        <img ${photoAttr(src)} alt="${p.label}">
       </div>`;
     }
     return `<label class="photo-tile" data-pose="${p.id}">
@@ -1776,6 +1890,7 @@ function bodyEditView(e) {
   $$('#page-body [data-photoinput]').forEach(inp=> inp.onchange=(ev)=>handlePhotoUpload(ev, e, inp.dataset.photoinput));
   $$('#page-body [data-rmphoto]').forEach(b=> b.onclick=(ev)=>{ ev.preventDefault(); e.photos[b.dataset.rmphoto]=null; save(); renderBody(); });
   $('#bodyDelete').onclick=()=>{ if(confirm('Dieses Body-Update mit allen Fotos löschen?')){ data.body=data.body.filter(x=>x.id!==e.id); save(); bodyView='list'; renderBody(); $('#content').scrollTo(0,0); } };
+  hydratePhotos($('#page-body'));
 }
 
 function handlePhotoUpload(ev, entry, pose) {
@@ -1922,6 +2037,81 @@ function renderJournal() {
 }
 
 /* ---------------- WEEKLY REVIEW ---------------- */
+// ---- Weekly Review: Fortschritt, Serie, Feier ----
+function weekStats(year, week){
+  const range=weekRangeLabel(year,week), today=new Date();
+  let due=0, done=0, perfect=0, moodSum=0, moodN=0;
+  for(let i=0;i<7;i++){
+    const d=addDays(range.start,i); if(dkey(d)>dkey(today)) break;
+    activeHabits().forEach(h=>{ if(dayDue(h,d)){ due++; if(dayDone(h,d)) done++; } });
+    if(isPerfect(d)) perfect++;
+    const dd=data.days[dkey(d)]; if(dd&&dd.mood){ moodSum+=dd.mood; moodN++; }
+  }
+  const moodAvg=moodN?moodSum/moodN:0;
+  return { due, done, pct: due?Math.round(done/due*100):0, perfect, moodAvg, moodEmoji: ['','😣','😕','😐','🙂','😄'][Math.round(moodAvg)]||'·' };
+}
+function reviewProgress(w){ return WEEK_FIELDS.filter(f=>((w&&w[f])||'').trim()).length; }
+function reviewReady(w){ return !!(w && (w.oneThing||'').trim() && (w.wins||'').trim()); }
+function reviewDone(key){ const w=data.weeks&&data.weeks[key]; return !!(w&&w.completedAt); }
+// Abgeschlossene Wochen in Folge; die laufende Woche zählt erst, wenn sie abgeschlossen ist.
+function reviewStreak(now=new Date()){
+  let d=now, n=0;
+  if(!reviewDone(getISOWeek(d).key)) d=addDays(d,-7);
+  for(let i=0;i<520 && reviewDone(getISOWeek(d).key);i++){ n++; d=addDays(d,-7); }
+  return n;
+}
+// Hinweis auf „Heute“: am Wochenende für die laufende Woche, Mo/Di für die vergangene.
+function pendingReview(now=new Date()){
+  const dow=now.getDay();
+  const target = (dow===0||dow===6) ? getISOWeek(now) : (dow===1||dow===2) ? getISOWeek(addDays(now,-7)) : null;
+  if(!target || reviewDone(target.key)) return null;
+  return { ...target, last: dow===1||dow===2 };
+}
+const REVIEW_MILESTONES={1:'Erstes Review geschafft. Der Anfang ist gemacht.',4:'4 Wochen am Stück. Das wird zur Gewohnheit.',8:'8 Wochen in Folge. Echt konsequent.',12:'12 Wochen: ein ganzes Quartal reflektiert.',26:'Ein halbes Jahr ohne Lücke.',52:'Ein ganzes Jahr Weekly Reviews. Legendär.'};
+function reviewHeadline(pct){
+  return pct>=90?'Überragende Woche!':pct>=70?'Starke Woche!':pct>=40?'Solide Woche. Dranbleiben!':'Geschafft. Jede Woche zählt.';
+}
+function updateReviewFinish(w){
+  const btn=$('#reviewFinish'); if(!btn) return;
+  const prog=reviewProgress(w), ready=reviewReady(w);
+  btn.disabled=!ready;
+  $('#reviewProg').textContent=prog+'/5 Fragen beantwortet';
+  $('#reviewBar').style.width=(prog*20)+'%';
+  $('#reviewHint').textContent=ready?'Bereit. Gönn dir den Abschluss.':'Mindestens One Thing und „Was lief gut?“ ausfüllen.';
+}
+function celebrateReview(key){
+  const [year,week]=key.split('-').map(Number), w=data.weeks[key]||{};
+  const st=weekStats(year,week), streak=reviewStreak(), milestone=REVIEW_MILESTONES[streak];
+  const old=$('#celebrate'); if(old) old.remove();
+  const reduce=window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const colors=['#f59e0b','#16a34a','#3b82f6','#ec4899','#a855f7','#ef4444'];
+  const confetti=reduce?'':Array.from({length:70},(_,i)=>`<i style="left:${Math.random()*100}%;background:${colors[i%colors.length]};animation-delay:${(Math.random()*0.6).toFixed(2)}s;animation-duration:${(2.2+Math.random()*1.6).toFixed(2)}s;--r:${Math.round(Math.random()*720-360)}deg;--x:${Math.round(Math.random()*120-60)}px;${i%3?'':'border-radius:50%;'}"></i>`).join('');
+  const el=document.createElement('div');
+  el.id='celebrate'; el.className='celebrate'; el.setAttribute('role','dialog'); el.setAttribute('aria-modal','true'); el.setAttribute('aria-labelledby','celebrateTitle');
+  el.innerHTML=`<div class="confetti" aria-hidden="true">${confetti}</div>
+    <div class="celebrate-card">
+      <div class="celebrate-trophy" aria-hidden="true">🏆</div>
+      <div class="eyebrow">KW ${week} · REVIEW ABGESCHLOSSEN</div>
+      <h2 id="celebrateTitle">${reviewHeadline(st.pct)}</h2>
+      <div class="celebrate-stats">
+        <div><b>${st.pct}%</b><span>Habits</span></div>
+        <div><b>${st.perfect}/7</b><span>perfekte Tage</span></div>
+        <div><b>🔥 ${streak}</b><span>${streak===1?'Woche':'Wochen'} in Folge</span></div>
+      </div>
+      ${milestone?`<div class="celebrate-milestone">⭐ ${escapeHtml(milestone)}</div>`:''}
+      ${(w.oneThing||'').trim()?`<div class="celebrate-focus"><span>Dein One Thing für nächste Woche</span><b>${escapeHtml(w.oneThing)}</b></div>`:''}
+      <button class="btn btn-primary" id="celebrateClose">Weiter so 💪</button>
+    </div>`;
+  document.body.appendChild(el);
+  requestAnimationFrame(()=>el.classList.add('show'));
+  try{ navigator.vibrate&&navigator.vibrate([30,40,60]); }catch(e){}
+  const close=()=>{ el.classList.remove('show'); setTimeout(()=>el.remove(),250); document.removeEventListener('keydown',esc); };
+  const esc=e=>{ if(e.key==='Escape') close(); };
+  document.addEventListener('keydown',esc);
+  el.onclick=e=>{ if(e.target===el) close(); };
+  $('#celebrateClose').onclick=close; $('#celebrateClose').focus();
+}
+
 function renderReview() {
   if (!reviewWeek) reviewWeek = getISOWeek(new Date());
   const { year, week, key } = reviewWeek;
@@ -1930,19 +2120,9 @@ function renderReview() {
   const w = data.weeks[key] || (data.weeks[key] = { oneThing:'', wins:'', hard:'', learning:'', change:'', checks:{} });
   w.checks = w.checks || {};
 
-  // Auto-Statistik: Habit-Erfüllung in dieser Woche
-  let due=0, done=0;
-  for (let i=0;i<7;i++){
-    const d = addDays(range.start, i);
-    if (d > new Date()) break;
-    activeHabits().forEach(h=>{ if(dayDue(h,d)){ due++; if(dayDone(h,d)) done++; } });
-  }
-  const pct = due? Math.round(done/due*100):0;
-  // Stimmung Ø
-  let moodSum=0,moodN=0;
-  for (let i=0;i<7;i++){ const d=addDays(range.start,i); const dd=data.days[dkey(d)]; if(dd&&dd.mood){moodSum+=dd.mood;moodN++;} }
-  const moodAvg = moodN? (moodSum/moodN):0;
-  const moodEmoji = ['','😣','😕','😐','🙂','😄'][Math.round(moodAvg)]||'·';
+  const st = weekStats(year, week), pct = st.pct, done = st.done, moodEmoji = st.moodEmoji;
+  const isDone = !!w.completedAt, prog = reviewProgress(w), ready = reviewReady(w);
+  const isPast = range.end < new Date(new Date().toDateString());
 
   const html = `
     <div class="section">
@@ -1951,13 +2131,14 @@ function renderReview() {
         <button class="btn btn-ghost btn-sm" id="wNext" ${key===getISOWeek(new Date()).key?'disabled':''}>Nächste →</button>
       </div>
     </div>
+    ${isDone?`<div class="section"><div class="review-done-banner"><span class="rdb-icon">🏆</span><div><b>Review abgeschlossen</b><span>${escapeHtml(fmtLong(new Date(w.completedAt)))}${reviewStreak()>1?` · 🔥 ${reviewStreak()} Wochen in Folge`:''}</span></div><button class="btn btn-sm" id="reviewCelebrate">Nochmal feiern</button></div></div>`:''}
 
     <div class="section">
       <div class="section-head"><div class="section-title">Diese Woche in Zahlen</div></div>
       <div class="stat-grid">
         <div class="stat-card"><div class="big-number">${pct}%</div><div class="label">Habits erfüllt</div><div class="progress-bar"><div class="progress-fill" style="width:${pct}%"></div></div></div>
         <div class="stat-card"><div class="big-number">${moodEmoji}</div><div class="label">Ø Stimmung</div></div>
-        <div class="stat-card"><div class="big-number">${done}</div><div class="label">Habits erledigt</div></div>
+        <div class="stat-card"><div class="big-number">${st.perfect}/7</div><div class="label">Perfekte Tage</div></div>
       </div>
     </div>
 
@@ -1996,13 +2177,24 @@ function renderReview() {
           </div>`).join('')}
       </div>
     </div>
+
+    ${isDone?'':`<div class="section"><div class="review-finish card">
+      <div class="rf-top"><div><b>Woche abschließen</b><span id="reviewProg">${prog}/5 Fragen beantwortet</span></div><div class="rf-bar"><i id="reviewBar" style="width:${prog*20}%"></i></div></div>
+      <button class="btn btn-primary" id="reviewFinish" ${ready?'':'disabled'}>🏁 Review abschließen</button>
+      <div class="rf-hint" id="reviewHint">${ready?(isPast||new Date().getDay()%6===0?'Bereit. Gönn dir den Abschluss.':'Bereit, auch wenn die Woche noch läuft.'):'Mindestens One Thing und „Was lief gut?“ ausfüllen.'}</div>
+    </div></div>`}
   `;
   $('#page-review').innerHTML = html;
 
   $$('#page-review [data-w]').forEach(el=>{
-    el.oninput=()=>{ w[el.dataset.w]=el.value; autoResize(el); debouncedSave(); };
+    el.oninput=()=>{ w[el.dataset.w]=el.value; autoResize(el); debouncedSave(); updateReviewFinish(w); };
     autoResize(el);
   });
+  if($('#reviewFinish')) $('#reviewFinish').onclick=()=>{
+    if(!reviewReady(w)) return;
+    w.completedAt=new Date().toISOString(); save(); renderReview(); celebrateReview(key);
+  };
+  if($('#reviewCelebrate')) $('#reviewCelebrate').onclick=()=>celebrateReview(key);
   $$('#page-review [data-wcheck]').forEach(el=>{
     el.onclick=()=>{ const id=el.dataset.wcheck; if(w.checks[id]) delete w.checks[id]; else w.checks[id]=true; debouncedSave(); renderReview(); };
   });
@@ -2268,12 +2460,23 @@ let finEditing = null;     // bearbeiteter Monat oder null
 
 function finNum(v){ const n=parseFloat(String(v).replace(',','.')); return isNaN(n)?0:n; }
 function finTotalOf(e){ return e ? finNum(e.cash)+finNum(e.depots)+finNum(e.wallets) : 0; }
-function fmtEur(n,dec=0){ return (n<0?'−':'')+Math.abs(n).toLocaleString('de-DE',{minimumFractionDigits:dec,maximumFractionDigits:dec})+' €'; }
-function fmtPct(n){ return (n>=0?'+':'−')+Math.abs(n*100).toFixed(1).replace('.',',')+' %'; }
+function fmtEur(n,dec=0){ return (n<0?'−':'')+Math.abs(n).toLocaleString('de-DE',{minimumFractionDigits:dec,maximumFractionDigits:dec})+'\u00a0€'; }
+function fmtPct(n){ return (n>=0?'+':'−')+Math.abs(n*100).toFixed(1).replace('.',',')+'\u00a0%'; }
 function monthLabelFull(ym){ const [y,m]=ym.split('-'); return MONTHS[+m-1]+' '+y; }
 function monthLabelShort(ym){ const [y,m]=ym.split('-'); return MONTHS[+m-1].slice(0,3)+" '"+y.slice(2); }
 function addMonthsYM(ym,n){ let [y,m]=ym.split('-').map(Number); m+=n; while(m<1){m+=12;y--;} while(m>12){m-=12;y++;} return y+'-'+String(m).padStart(2,'0'); }
 function finKeys(){ return Object.keys(data.finance.months).sort(); }
+function ymIndex(ym){ const [y,m]=ym.split('-').map(Number); return y*12+m-1; }
+function ymFromIndex(i){ return Math.floor(i/12)+'-'+String(i%12+1).padStart(2,'0'); }
+const FIN_RANGES={'1j':{months:12,label:'1 Jahr'},'3j':{months:36,label:'3 Jahre'},'max':{months:null,label:'Seit Beginn'}};
+// Zeitraum nach Kalendermonaten: Basis ist der letzte erfasste Wert zum Startmonat (oder davor), sonst der erste Monat.
+function finRangeInfo(){
+  const keys=finKeys(); if(!keys.length) return null;
+  const latest=keys[keys.length-1], r=FIN_RANGES[finRange]||FIN_RANGES.max;
+  let base={key:keys[0],total:finTotalOf(data.finance.months[keys[0]])};
+  if(r.months){ const b=finValueAtOrBefore(addMonthsYM(latest,-r.months)); if(b) base=b; }
+  return { latest, base, label:r.label, keys:keys.filter(k=>k>=base.key) };
+}
 function finValueAtOrBefore(ym){ const ks=finKeys().filter(k=>k<=ym); if(!ks.length)return null; const k=ks[ks.length-1]; return {key:k,total:finTotalOf(data.finance.months[k])}; }
 
 function renderFinance() {
@@ -2290,13 +2493,12 @@ function renderFinance() {
   const latest=keys[keys.length-1], prev=keys[keys.length-2], first=keys[0];
   const tLatest=finTotalOf(data.finance.months[latest]);
   const tPrev=prev?finTotalOf(data.finance.months[prev]):null;
-  const tFirst=finTotalOf(data.finance.months[first]);
-  const y1=finValueAtOrBefore(addMonthsYM(latest,-12));
+    const ri=finRangeInfo();
   const e=data.finance.months[latest];
 
   const momD=tPrev!=null?tLatest-tPrev:null, momP=tPrev?(tLatest-tPrev)/tPrev:null;
-  const yD=y1?tLatest-y1.total:null, yP=(y1&&y1.total)?(tLatest-y1.total)/y1.total:null;
-  const sinceP=tFirst?(tLatest-tFirst)/tFirst:null;
+  const hasRange=ri.base.key!==latest;
+  const yD=hasRange?tLatest-ri.base.total:null, yP=(hasRange&&ri.base.total)?(tLatest-ri.base.total)/ri.base.total:null;
 
   const kpi=(val,sub)=>`<div class="stat-card"><div class="big-number">${val}</div><div class="label">${sub}</div></div>`;
   const cash=finNum(e.cash),dep=finNum(e.depots),wal=finNum(e.wallets);
@@ -2305,21 +2507,19 @@ function renderFinance() {
   $('#page-finance').innerHTML = `
     <div class="section">
       <div class="section-head"><div class="section-title">Übersicht</div><div class="section-hint link" id="addFinBtn">+ Monat erfassen</div></div>
-      <div class="stat-grid">
-        ${kpi(fmtEur(tLatest),'Gesamtvermögen')}
-        ${kpi(momD!=null?`<span class="${momD>=0?'up':'down'}">${momD>=0?'+':'−'}${fmtEur(Math.abs(momD))}</span>`:'–', `Monat ${momP!=null?'· '+fmtPct(momP):''}`)}
-        ${kpi(yD!=null?`<span class="${yD>=0?'up':'down'}">${yD>=0?'+':'−'}${fmtEur(Math.abs(yD))}</span>`:'–', `12 Monate ${yP!=null?'· '+fmtPct(yP):''}`)}
+      <div class="range-tabs" id="finRange" style="margin-bottom:12px;">
+        ${Object.entries(FIN_RANGES).map(([id,r])=>`<button class="range-tab ${finRange===id?'active':''}" data-r="${id}">${id==='max'?'Max':r.label}</button>`).join('')}
       </div>
-      <div style="text-align:center;font-size:11.5px;color:var(--text-3);margin-top:-4px;">Seit Beginn (${monthLabelShort(first)}): <b style="color:var(--success)">${sinceP!=null?fmtPct(sinceP):'–'}</b> · Stand ${monthLabelFull(latest)}</div>
+      <div class="stat-grid">
+        ${kpi(fmtEur(tLatest),'Vermögen')}
+        ${kpi(momD!=null?`<span class="${momD>=0?'up':'down'}">${momD>=0?'+':'−'}${fmtEur(Math.abs(momD))}</span>`:'–', `Monat ${momP!=null?'· '+fmtPct(momP):''}`)}
+        ${kpi(yD!=null?`<span class="${yD>=0?'up':'down'}">${yD>=0?'+':'−'}${fmtEur(Math.abs(yD))}</span>`:'–', `${ri.label} ${yP!=null?'· '+fmtPct(yP):''}`)}
+      </div>
+      <div class="fin-range-line">Zeitraum ${monthLabelShort(ri.base.key)} → ${monthLabelShort(latest)}${hasRange?` · <b class="${yD>=0?'up':'down'}">${yD>=0?'+':'−'}${fmtEur(Math.abs(yD))}${yP!=null?' ('+fmtPct(yP)+')':''}</b>`:''} · Stand ${monthLabelFull(latest)}</div>
     </div>
 
     <div class="section">
-      <div class="section-head"><div class="section-title">Gesamtvermögen</div></div>
-      <div class="range-tabs" id="finRange" style="margin-bottom:12px;">
-        <button class="range-tab ${finRange==='1j'?'active':''}" data-r="1j">1 Jahr</button>
-        <button class="range-tab ${finRange==='3j'?'active':''}" data-r="3j">3 Jahre</button>
-        <button class="range-tab ${finRange==='max'?'active':''}" data-r="max">Max</button>
-      </div>
+      <div class="section-head"><div class="section-title">Gesamtvermögen</div><div class="section-hint">${ri.label}</div></div>
       <div class="chart-wrap">
         <div class="chart-canvas-wrap" style="height:240px;"><canvas id="finChartTotal"></canvas></div>
         <div class="fin-legend">${FIN_CATS.map(c=>`<span class="li"><span class="sw" style="background:${c.color}"></span>${c.label}</span>`).join('')}</div>
@@ -2374,35 +2574,39 @@ function renderFinance() {
   drawFinanceCharts();
 }
 
-function finRangeKeys(){
-  const keys=finKeys();
-  if(finRange==='max'||keys.length<=1) return keys;
-  return keys.slice(-(finRange==='1j'?13:37));
-}
+function finRangeKeys(){ const ri=finRangeInfo(); return ri?ri.keys:[]; }
+// Beschriftung jedes n-ten Monats, vom letzten Monat rückwärts gezählt, damit der aktuelle Monat immer dasteht.
+function finTickStep(span){ return span<=8?1:span<=16?2:span<=26?3:span<=40?6:span<=80?12:24; }
 
 function drawFinanceCharts(){
   if(typeof Chart==='undefined') return;
   const keys=finRangeKeys(), allKeys=finKeys();
   const M=data.finance.months;
-  const labels=keys.map(monthLabelShort);
-  const cash=keys.map(k=>finNum(M[k].cash)), dep=keys.map(k=>finNum(M[k].depots)), wal=keys.map(k=>finNum(M[k].wallets));
+  const i0=ymIndex(keys[0]), i1=ymIndex(keys[keys.length-1]), span=i1-i0, step=finTickStep(span);
+  const axisKeys=Array.from({length:span+1},(_,i)=>ymFromIndex(i0+i));
+  const pt=f=>keys.map(k=>({x:ymIndex(k),y:finNum(M[k][f])}));
   const isDark=document.documentElement.dataset.theme==='dark';
   const tc=isDark?'#b8b3a8':'#5c5851', gc=isDark?'rgba(255,255,255,0.06)':'rgba(0,0,0,0.06)';
   const tip=isDark?'#2c2a26':'#fff', tipT=isDark?'#f0ede6':'#1c1a17';
   const eur=v=>v==null?'':fmtEur(v);
   const baseTip={ backgroundColor:tip, titleColor:tipT, bodyColor:tc, borderColor:gc, borderWidth:1, padding:10 };
+  const xTicks={color:tc,font:{size:9},autoSkip:false,maxRotation:0};
 
   if(charts.finTotal) charts.finTotal.destroy();
+  const line=(i,label,f)=>({label, data:pt(f), borderColor:FIN_CATS[i].color, backgroundColor:FIN_CATS[i].color+'2e', borderWidth:1.5, fill:true, tension:0.25, pointRadius:keys.length<=2?3:0, pointHoverRadius:4});
   charts.finTotal=new Chart($('#finChartTotal'),{ type:'line',
-    data:{ labels, datasets:[
-      {label:'Konten / Cash', data:cash, borderColor:FIN_CATS[0].color, backgroundColor:FIN_CATS[0].color+'2e', borderWidth:1.5, fill:true, tension:0.25, pointRadius:0, pointHoverRadius:4},
-      {label:'Depots', data:dep, borderColor:FIN_CATS[1].color, backgroundColor:FIN_CATS[1].color+'2e', borderWidth:1.5, fill:true, tension:0.25, pointRadius:0, pointHoverRadius:4},
-      {label:'Krypto-Wallets', data:wal, borderColor:FIN_CATS[2].color, backgroundColor:FIN_CATS[2].color+'2e', borderWidth:1.5, fill:true, tension:0.25, pointRadius:0, pointHoverRadius:4},
-    ]},
+    data:{ datasets:[ line(0,'Konten / Cash','cash'), line(1,'Depots','depots'), line(2,'Krypto-Wallets','wallets') ]},
     options:{ responsive:true, maintainAspectRatio:false, interaction:{mode:'index',intersect:false},
-      plugins:{ legend:{display:false}, tooltip:{...baseTip, callbacks:{ label:ctx=>ctx.dataset.label+': '+eur(ctx.parsed.y), footer:items=>{let s=0;items.forEach(i=>s+=i.parsed.y);return 'Gesamt: '+eur(s);} }} },
-      scales:{ x:{ticks:{color:tc,font:{size:9},maxTicksLimit:8},grid:{display:false}}, y:{stacked:true,ticks:{color:tc,font:{size:10},callback:v=>(v/1000)+'k'},grid:{color:gc},beginAtZero:true} } }
+      plugins:{ legend:{display:false}, tooltip:{...baseTip, callbacks:{ title:items=>items.length?monthLabelFull(ymFromIndex(items[0].parsed.x)):'', label:ctx=>ctx.dataset.label+': '+eur(ctx.parsed.y), footer:items=>{let s=0;items.forEach(i=>s+=i.parsed.y);return 'Gesamt: '+eur(s);} }} },
+      scales:{ x:{type:'linear', min:i0, max:Math.max(i1,i0+1), offset:false,
+          afterBuildTicks:ax=>{ const t=[]; for(let v=i1; v>=i0; v-=step) t.unshift({value:v}); ax.ticks=t; },
+          ticks:{...xTicks, callback:v=>Number.isInteger(v)?monthLabelShort(ymFromIndex(v)):''}, grid:{display:false}},
+        y:{stacked:true,ticks:{color:tc,font:{size:10},callback:v=>(v/1000)+'k'},grid:{color:gc},beginAtZero:true} } }
   });
+  const barX={ticks:{...xTicks, callback:function(v,i){ return (axisKeys.length-1-i)%step===0?monthLabelShort(axisKeys[i]):''; }},grid:{display:false}};
+  const barTitle=items=>items.length?monthLabelFull(axisKeys[items[0].dataIndex]):'';
+  const labels=axisKeys.map(monthLabelShort);
+  const prevOf=k=>{ const i=allKeys.indexOf(k); return i>0?allKeys[i-1]:null; };
 
   const latest=allKeys[allKeys.length-1], le=M[latest];
   if(charts.finDonut) charts.finDonut.destroy();
@@ -2411,20 +2615,20 @@ function drawFinanceCharts(){
     options:{ responsive:true, maintainAspectRatio:false, cutout:'62%', plugins:{ legend:{display:false}, tooltip:{...baseTip, callbacks:{ label:ctx=>ctx.label+': '+eur(ctx.parsed) }} } }
   });
 
-  const guv=keys.map(k=>{ const i=allKeys.indexOf(k); return i<=0?null:finTotalOf(M[k])-finTotalOf(M[allKeys[i-1]]); });
+  const guv=axisKeys.map(k=>{ if(!M[k]) return null; const p=prevOf(k); return p?finTotalOf(M[k])-finTotalOf(M[p]):null; });
   if(charts.finGuv) charts.finGuv.destroy();
   charts.finGuv=new Chart($('#finChartGuv'),{ type:'bar',
     data:{ labels, datasets:[{ data:guv, backgroundColor:guv.map(v=>v==null?'#999':(v>=0?'#16a34a':'#dc2626')), borderRadius:3, maxBarThickness:14 }] },
-    options:{ responsive:true, maintainAspectRatio:false, plugins:{ legend:{display:false}, tooltip:{...baseTip, callbacks:{ label:ctx=>eur(ctx.parsed.y) }} },
-      scales:{ x:{ticks:{color:tc,font:{size:9},maxTicksLimit:8},grid:{display:false}}, y:{ticks:{color:tc,font:{size:10},callback:v=>(v/1000)+'k'},grid:{color:gc}} } }
+    options:{ responsive:true, maintainAspectRatio:false, plugins:{ legend:{display:false}, tooltip:{...baseTip, callbacks:{ title:barTitle, label:ctx=>{ const p=prevOf(axisKeys[ctx.dataIndex]); return eur(ctx.parsed.y)+(p&&ymIndex(axisKeys[ctx.dataIndex])-ymIndex(p)>1?' (seit '+monthLabelShort(p)+')':''); } }} },
+      scales:{ x:barX, y:{ticks:{color:tc,font:{size:10},callback:v=>(v/1000)+'k'},grid:{color:gc}} } }
   });
 
-  const pct=keys.map(k=>{ const i=allKeys.indexOf(k); if(i<=0)return null; const pt=finTotalOf(M[allKeys[i-1]]); return pt?(finTotalOf(M[k])-pt)/pt*100:null; });
+  const pct=axisKeys.map(k=>{ if(!M[k]) return null; const p=prevOf(k); if(!p) return null; const pv=finTotalOf(M[p]); return pv?(finTotalOf(M[k])-pv)/pv*100:null; });
   if(charts.finPct) charts.finPct.destroy();
   charts.finPct=new Chart($('#finChartPct'),{ type:'bar',
     data:{ labels, datasets:[{ data:pct, backgroundColor:pct.map(v=>v==null?'#999':(v>=0?'#16a34a':'#dc2626')), borderRadius:3, maxBarThickness:14 }] },
-    options:{ responsive:true, maintainAspectRatio:false, plugins:{ legend:{display:false}, tooltip:{...baseTip, callbacks:{ label:ctx=>(ctx.parsed.y>=0?'+':'')+ctx.parsed.y.toFixed(1).replace('.',',')+' %' }} },
-      scales:{ x:{ticks:{color:tc,font:{size:9},maxTicksLimit:8},grid:{display:false}}, y:{ticks:{color:tc,font:{size:10},callback:v=>v+'%'},grid:{color:gc}} } }
+    options:{ responsive:true, maintainAspectRatio:false, plugins:{ legend:{display:false}, tooltip:{...baseTip, callbacks:{ title:barTitle, label:ctx=>(ctx.parsed.y>=0?'+':'')+ctx.parsed.y.toFixed(1).replace('.',',')+' %' }} },
+      scales:{ x:barX, y:{ticks:{color:tc,font:{size:10},callback:v=>v+'%'},grid:{color:gc}} } }
   });
 }
 
@@ -2606,7 +2810,7 @@ function renderSettings() {
           <button class="btn btn-sm btn-danger" id="resetBtn">Zurücksetzen</button>
         </div>
       </div>
-      <div style="text-align:center; color:var(--text-3); font-size:11px; margin-top:18px;">LifeOS · ${getAuth()?'Habits, Intervalle & Häkchen werden synchronisiert, der Rest bleibt lokal':'alle Daten bleiben lokal auf diesem Gerät'}</div>
+      <div style="text-align:center; color:var(--text-3); font-size:11px; margin-top:18px;">LifeOS · ${getAuth()?'alle Bereiche werden synchronisiert':'alle Daten bleiben lokal auf diesem Gerät'}</div>
     </div>
   `;
   $('#page-settings').innerHTML = html;
@@ -2778,7 +2982,7 @@ function importData(e){
 }
 function load2(){ // nach Import Sicherheits-Defaults
   data.habits=data.habits||[]; data.routine=data.routine||[]; data.days=data.days||{}; data.weeks=data.weeks||{}; data.body=data.body||[]; data.intervals=data.intervals||[]; data.finance=data.finance||{months:{}}; data.finance.months=data.finance.months||{}; data.meta=data.meta||{theme:'light'};
-  localStorage.setItem(KEY, JSON.stringify(data));
+  save(); // markiert alles für den Sync: der Import ersetzt bewusst auch den Cloud-Stand
 }
 // Zusammenführen: bringt Finanzen/Intervalle/Body/Verlauf aus der Datei ein,
 // OHNE Habits, Morgenroutine, Theme zu überschreiben. Nicht-destruktiv (bestehendes gewinnt).
@@ -2791,10 +2995,18 @@ function mergeFromFile(e){
     // Finanzen: fehlende Monate ergänzen (bestehende behalten)
     if(d.finance && d.finance.months){ data.finance=data.finance||{months:{}}; data.finance.months=data.finance.months||{}; let n=0; for(const m in d.finance.months){ if(!(m in data.finance.months)){ data.finance.months[m]=d.finance.months[m]; n++; } } if(n) added.push(n+' Finanz-Monate'); }
     // Tage (Journal/Stimmung/Häkchen) & Wochen (Review): fehlende ergänzen
-    if(d.days){ data.days=data.days||{}; let n=0; for(const k in d.days){ if(!(k in data.days)){ data.days[k]=d.days[k]; n++; } } if(n) added.push(n+' Tage'); }
+    if(d.days){ data.days=data.days||{}; let n=0, j=0; for(const k in d.days){
+      const bd=d.days[k];
+      if(!(k in data.days)){ data.days[k]=bd; n++; continue; }
+      // Vorhandener Tag (z. B. per Sync nur mit Häkchen): leeres Journal, Stimmung und Fokus aus der Datei ergänzen
+      const cur=data.days[k];
+      if(!journalHasContent(cur.journal) && journalHasContent(bd&&bd.journal)){ cur.journal=bd.journal; j++; }
+      if(!cur.mood && bd&&bd.mood) cur.mood=bd.mood;
+      if(!(cur.focus||'').trim() && bd&&(bd.focus||'').trim()) cur.focus=bd.focus;
+    } if(n) added.push(n+' Tage'); if(j) added.push(j+' Journal-Einträge'); }
     if(d.weeks){ data.weeks=data.weeks||{}; let n=0; for(const k in d.weeks){ if(!(k in data.weeks)){ data.weeks[k]=d.weeks[k]; n++; } } if(n) added.push(n+' Review-Wochen'); }
     // Intervalle: nach Name zusammenführen (Verlauf vereinen), neue ergänzen
-    if(Array.isArray(d.intervals)){ data.intervals=data.intervals||[]; let n=0; d.intervals.forEach(bi=>{ const cur=data.intervals.find(x=>x.name===bi.name); if(cur){ cur.log=[...new Set([...(cur.log||[]),...(bi.log||[])])].sort(); } else { data.intervals.push({id:uid('i'), name:bi.name, emoji:bi.emoji, log:[...(bi.log||[])]}); n++; } }); if(n) added.push(n+' neue Intervalle'); }
+    if(Array.isArray(d.intervals)){ data.intervals=data.intervals||[]; let n=0; d.intervals.forEach(bi=>{ const cur=data.intervals.find(x=>x.name===bi.name); if(cur){ cur.log=[...new Set([...(cur.log||[]),...(bi.log||[])])].sort(); if(!cur.every && bi.every) cur.every=bi.every; } else { const ni={id:uid('i'), name:bi.name, emoji:bi.emoji, log:[...(bi.log||[])]}; if(bi.every) ni.every=bi.every; data.intervals.push(ni); n++; } }); if(n) added.push(n+' neue Intervalle'); }
     // Body-Updates: nach Datum ergänzen
     if(Array.isArray(d.body)){ data.body=data.body||[]; let n=0; d.body.forEach(be=>{ if(!data.body.find(x=>x.date===be.date)){ data.body.push({...be, id:uid('b')}); n++; } }); if(n) added.push(n+' Body-Updates'); }
     save();

@@ -30,17 +30,22 @@ Beide neuen Felder sind optional; ältere Backups bleiben ohne Migration lesbar.
 
 Optional, unter Einstellungen → „Sync & Erinnerungen“ mit dem daheim-Login (Supabase-Projekt „daheim“, eigenes Schema `lifeos`).
 
-- **Synchronisiert:** Habits, Routine, Intervalle, Erinnerungszeiten und je Tag Häkchen, Stimmung und Fokus. **Lokal bleiben:** Journal, Weekly Review, Körper (inkl. Fotos) und Finanzen.
+- **Synchronisiert wird alles:** Habits, Routine, Intervalle, Erinnerungszeiten, je Tag Häkchen, Stimmung, Fokus und Journal, Weekly Reviews, Finanzmonate und Körpereinträge. Fotos landen komprimiert im privaten Bucket `lifeos-photos` (nur der eigene Ordner `<user_id>/` ist lesbar) und werden auf anderen Geräten bei Bedarf geladen. Gelöschte Monate/Einträge werden als Löschmarker weitergegeben.
 - **Abgleich:** Jedes Datenstück einzeln, die neuere Änderung gewinnt. Beim ersten Anmelden eines Geräts gewinnt der Cloud-Stand; was nur lokal existiert, wird hochgeladen. Lokale Daten sind in `lifeOS_v1`, Sitzung in `lifeOS_auth`, Sync-Stand in `lifeOS_sync`.
 - **Erinnerungen:** Web Push (iOS 16.4+, nur als Home-Bildschirm-App). Morgens Tagesplan mit fälligen Intervallen, abends offene Punkte und Streak. Zeiten einstellbar (Standard 06:45 / 20:30, Europe/Berlin). Der Zähler am App-Icon wird mit jeder Benachrichtigung aktualisiert.
 - **Backend:** `supabase/migrations` (Tabellen, RLS, RPC `lifeos_pull`/`lifeos_push`/`lifeos_subscribe`/`lifeos_unsubscribe`, Cron) und `supabase/functions/lifeos-push` (Edge Function, `verify_jwt` aus, eigene Prüfung per Cron-Secret bzw. Nutzer-Token). VAPID-Schlüssel und Cron-Secret liegen im Supabase Vault.
 - Der Publishable Key in `index.html` ist öffentlich gedacht; Zugriff nur angemeldet und per RLS auf die eigenen Zeilen.
 
+## Weekly Review & Finanzen (Dezember 2026)
+
+- **Review abschließen:** Sobald One Thing und „Was lief gut?“ ausgefüllt sind, lässt sich die Woche abschließen. Es folgt eine Feier mit Konfetti (ohne Animation bei „Bewegung reduzieren“), Habit-Quote, perfekten Tagen, Review-Serie, Meilensteinen (1/4/8/12/26/52 Wochen) und dem One Thing für die nächste Woche. Am Wochenende sowie Mo/Di (für die Vorwoche) erinnert „Heute“ an ein offenes Review.
+- **Finanzen:** Zeitraum (1 Jahr, 3 Jahre, Max) steuert Diagramme und Kennzahl. Die Differenz bezieht sich auf den letzten erfassten Wert zum Startmonat. Die x-Achse ist eine echte Zeitachse: Lücken bleiben sichtbar, der letzte Monat ist immer beschriftet.
+
 ## Prüfung
 
 `node --test tests/daily-logic.test.cjs`
 
-Die Tests prüfen Sync-Abgleich (Konflikte, erster Abgleich, Journal bleibt lokal), Wochentage, Wochenziele, archivierte/verwaiste Verknüpfungen, doppelte Anzeige, Rückgängigmachen und leere Listen. Manuell geprüft: Routine bis zum Abschluss, Speicherung nach Neuladen, Journal, alle neun Bereiche, Desktop/Hell/Dunkel und mobile Ansicht bei 390 px.
+Die Tests prüfen Sync-Abgleich (Konflikte, erster Abgleich, Journal, Reviews, Finanzen, Körper mit Löschmarkern und Foto-Upload), Review-Serie und -Hinweis, Finanz-Zeitraum mit Lücken, Wochentage, Wochenziele, archivierte/verwaiste Verknüpfungen, doppelte Anzeige, Rückgängigmachen und leere Listen. Manuell geprüft: Routine bis zum Abschluss, Speicherung nach Neuladen, Journal, alle neun Bereiche, Desktop/Hell/Dunkel und mobile Ansicht bei 390 px.
 
 ## Veröffentlichen
 

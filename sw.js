@@ -1,5 +1,5 @@
 // LifeOS Service Worker — Offline-Betrieb
-const CACHE = 'lifeos-v9-sync-push';
+const CACHE = 'lifeos-v10-full-sync';
 const ASSETS = [
   './',
   './index.html',
