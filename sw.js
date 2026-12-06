@@ -1,5 +1,5 @@
 // LifeOS Service Worker — Offline-Betrieb
-const CACHE = 'lifeos-v10-full-sync';
+const CACHE = 'lifeos-v11-native';
 const ASSETS = [
   './',
   './index.html',
@@ -7,7 +7,8 @@ const ASSETS = [
   './manifest.json',
   './icon-192.png',
   './icon-512.png',
-  './icon-180.png'
+  './icon-180.png',
+  './vendor/chart.umd.js'
 ];
 
 // App-Shell beim Installieren cachen

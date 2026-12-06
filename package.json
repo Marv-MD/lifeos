@@ -1,0 +1,19 @@
+{
+  "name": "lifeos",
+  "private": true,
+  "version": "1.0.0",
+  "description": "LifeOS: persönlicher Habit- und Routinen-Tracker (PWA + iOS-App)",
+  "scripts": {
+    "test": "node --test tests/daily-logic.test.cjs",
+    "build:www": "node scripts/build-www.mjs",
+    "ios": "node scripts/build-www.mjs && npx cap sync ios",
+    "ios:open": "npx cap open ios"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^9.1.0"
+  },
+  "dependencies": {
+    "@capacitor/core": "^9.1.0",
+    "@capacitor/ios": "^9.1.0"
+  }
+}

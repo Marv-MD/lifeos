@@ -649,7 +649,7 @@
 <input type="file" id="importFile" accept=".json" style="display:none">
 <input type="file" id="mergeFile" accept=".json" style="display:none">
 
-<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js"></script>
+<script src="vendor/chart.umd.js"></script>
 <script>
 "use strict";
 
@@ -1161,7 +1161,35 @@ async function signIn(email, password){
   lsSet(SYNC_KEY, null); // erster Abgleich: Cloud-Stand gewinnt, lokale Extras werden hochgeladen
   await syncNow();
 }
+// ---- iOS-App (Capacitor): Brücke zum Widget ----
+// In der nativen App gibt es window.Capacitor; im Browser und in den Tests nicht.
+const WIDGET_KEY='lifeOS_widget', WIDGET_LABEL='iPhone-App';
+function isNative(){ try{ return !!(typeof window!=='undefined' && window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform()); }catch(e){ return false; } }
+function widgetPlugin(){
+  if(!isNative()) return null;
+  const C=window.Capacitor;
+  return (C.Plugins && C.Plugins.LifeOSWidget) || (C.registerPlugin ? C.registerPlugin('LifeOSWidget') : null);
+}
+// Einmal je Anmeldung: eigenen, widerrufbaren Schlüssel erzeugen und an das Widget übergeben.
+async function ensureWidget(force=false){
+  const w=widgetPlugin(); if(!w || !getAuth()) return false;
+  const st=lsGet(WIDGET_KEY,null);
+  if(!force && st && st.uid===userId()) return true;
+  const token=await rpc('lifeos_widget_token', { label:WIDGET_LABEL });
+  await w.configure({ endpoint:SB_URL+'/functions/v1/lifeos-push', token });
+  lsSet(WIDGET_KEY,{ uid:userId(), at:Date.now() });
+  return true;
+}
+function reloadWidget(){ const w=widgetPlugin(); if(w) w.reload().catch(()=>{}); }
+async function disconnectWidget(){
+  const w=widgetPlugin(); if(!w) return;
+  try{ if(getAuth()) await rpc('lifeos_widget_revoke', { label:WIDGET_LABEL }); }catch(e){}
+  try{ await w.clear(); }catch(e){}
+  lsSet(WIDGET_KEY,null);
+}
+
 async function signOut(){
+  try{ await disconnectWidget(); }catch(e){}
   try{ await disablePushOnDevice(); }catch(e){}
   try{ await sbFetch('/auth/v1/logout', { method:'POST' }); }catch(e){}
   lsSet(AUTH_KEY,null); lsSet(SYNC_KEY,null);
@@ -1244,6 +1272,7 @@ async function syncNow(){
       const typing=document.activeElement && /INPUT|TEXTAREA/.test(document.activeElement.tagName);
       if(!typing) renderPage(currentPage);
     }
+    if(isNative()){ try{ await ensureWidget(); reloadWidget(); }catch(e){ console.warn('Widget', e); } }
   }catch(e){
     syncError=e.message||'Sync fehlgeschlagen';
     console.warn('Sync', e);
@@ -1294,6 +1323,19 @@ function syncSettingsHtml(){
   const last=meta.lastSyncAt?new Date(meta.lastSyncAt).toLocaleTimeString('de-DE',{hour:'2-digit',minute:'2-digit'}):'noch nie';
   const perm=typeof Notification!=='undefined'?Notification.permission:'unsupported';
   const active=cfg.enabled && data.meta.pushDevice && perm==='granted';
+  if(isNative()) return `
+    <div class="setting-row">
+      <div><div class="label">Sync ${syncError?'<span class="sync-dot err"></span>':'<span class="sync-dot"></span>'}</div><div class="desc">${escapeHtml(a.email||'')} · zuletzt ${last}${syncError?` · <span style="color:var(--danger)">${escapeHtml(syncError)}</span>`:''}</div></div>
+      <div class="sync-actions"><button class="btn btn-sm" id="syncNowBtn">Jetzt</button><button class="btn btn-sm btn-ghost" id="syncLogoutBtn">Abmelden</button></div>
+    </div>
+    <div class="setting-row">
+      <div><div class="label">Widget ${lsGet(WIDGET_KEY,null)?'<span class="sync-dot"></span>':''}</div><div class="desc">${lsGet(WIDGET_KEY,null)?'Verbunden. Homescreen lange drücken → „+“ → LifeOS. Abhaken direkt im Widget.':'Noch nicht verbunden.'}</div></div>
+      <button class="btn btn-sm" id="widgetReconnectBtn">${lsGet(WIDGET_KEY,null)?'Neu verbinden':'Verbinden'}</button>
+    </div>
+    <div class="setting-row">
+      <div><div class="label">Erinnerungen</div><div class="desc">Morgens und abends um ${escapeHtml(cfg.morning)} / ${escapeHtml(cfg.evening)}. Bis die App eigene Mitteilungen hat, kommen sie über die installierte Web-App.</div></div>
+    </div>
+    <div class="sync-msg" id="syncMsg" role="status"></div>`;
   return `
     <div class="setting-row">
       <div><div class="label">Sync ${syncError?'<span class="sync-dot err"></span>':'<span class="sync-dot"></span>'}</div><div class="desc">${escapeHtml(a.email||'')} · zuletzt ${last}${syncError?` · <span style="color:var(--danger)">${escapeHtml(syncError)}</span>`:''}</div></div>
@@ -1324,6 +1366,7 @@ function bindSyncSettings(){
     if(!confirm('Abmelden? Deine Daten bleiben auf diesem Gerät, werden aber nicht mehr synchronisiert.')) { $('#syncLogoutBtn').disabled=false; return; }
     await signOut(); save(); renderSettings();
   });
+  if($('#widgetReconnectBtn')) $('#widgetReconnectBtn').onclick=busy($('#widgetReconnectBtn'), async()=>{ msg('Verbinde Widget…'); await ensureWidget(true); reloadWidget(); renderSettings(); showToast('📱 Widget verbunden'); });
   if($('#pushEnableBtn')) $('#pushEnableBtn').onclick=busy($('#pushEnableBtn'), async()=>{ msg('Aktiviere…'); await enablePush(); renderSettings(); showToast('🔔 Erinnerungen aktiv'); });
   if($('#pushTestBtn')) $('#pushTestBtn').onclick=busy($('#pushTestBtn'), async()=>{
     msg('Sende…'); await syncNow(); const r=await sendTestPush();
@@ -3103,7 +3146,7 @@ init();
 </script>
 <script>
 // PWA: Service-Worker registrieren (nur über http/https, nicht bei file://)
-if ('serviceWorker' in navigator) {
+if ('serviceWorker' in navigator && !isNative()) {
   window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
 }
 // Dauerhaften Speicher anfordern, damit iOS/Safari die Daten nicht nach ~7 Tagen löscht

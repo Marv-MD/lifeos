@@ -41,6 +41,11 @@ Optional, unter Einstellungen → „Sync & Erinnerungen“ mit dem daheim-Login
 - **Review abschließen:** Sobald One Thing und „Was lief gut?“ ausgefüllt sind, lässt sich die Woche abschließen. Es folgt eine Feier mit Konfetti (ohne Animation bei „Bewegung reduzieren“), Habit-Quote, perfekten Tagen, Review-Serie, Meilensteinen (1/4/8/12/26/52 Wochen) und dem One Thing für die nächste Woche. Am Wochenende sowie Mo/Di (für die Vorwoche) erinnert „Heute“ an ein offenes Review.
 - **Finanzen:** Zeitraum (1 Jahr, 3 Jahre, Max) steuert Diagramme und Kennzahl. Die Differenz bezieht sich auf den letzten erfassten Wert zum Startmonat. Die x-Achse ist eine echte Zeitachse: Lücken bleiben sichtbar, der letzte Monat ist immer beschriftet.
 
+## iOS-App & Widget (Dezember 2026)
+
+Native Hülle mit Capacitor und interaktivem Widget (abhaken direkt auf dem Homescreen, iOS 17+). Einrichtung und Aufbau: [`ios/README.md`](ios/README.md).
+Das Widget nutzt einen eigenen, widerrufbaren Schlüssel (`lifeos.widget_tokens`, nur Hash gespeichert) und die Aktionen `widget`/`widget-toggle` der Edge Function `lifeos-push`; die Tageslogik dafür liegt in `supabase/functions/lifeos-push/logic.ts`. Chart.js liegt jetzt lokal unter `vendor/`.
+
 ## Prüfung
 
 `node --test tests/daily-logic.test.cjs`
