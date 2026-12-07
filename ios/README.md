@@ -9,7 +9,7 @@ Die Web-App bleibt die eine Quelle: `index.html`, `experience.css` usw. im Haupt
 | --- | --- | --- |
 | App | `ios/App/App` | Capacitor-App, lädt die Web-App aus `www/` (lokal gebündelt, kein Service Worker) |
 | Widget-Brücke | `App/LifeOSWidgetPlugin.swift`, `App/LifeOSBridgeViewController.swift` | JS-Plugin `LifeOSWidget` mit `configure`, `clear`, `reload` |
-| Widget | `ios/App/WidgetSources/` → Target `LifeOSWidget` | Klein, mittel, groß, Sperrbildschirm; Abhaken per App Intent |
+| Widget | `ios/App/WidgetSources/` → Target `LifeOSWidgetExtension` | Klein, mittel, groß, Sperrbildschirm; Abhaken per App Intent |
 | Server | Edge Function `lifeos-push`, Aktionen `widget` / `widget-toggle` | Tagesstand berechnen, Häkchen atomar setzen |
 
 **Ablauf:** Nach dem Anmelden in der App erzeugt die Web-App über `lifeos_widget_token` einen eigenen, widerrufbaren
@@ -27,25 +27,15 @@ Voraussetzungen: Xcode 16+, Node 24+, Apple-Entwicklerkonto in Xcode angemeldet.
    npm run ios        # kopiert die Web-App nach www/ und synchronisiert ins Xcode-Projekt
    npm run ios:open   # öffnet ios/App/App.xcodeproj
    ```
-2. **Signing:** Target `App` → Signing & Capabilities → Team wählen.
-   Bundle-ID ist `de.marvmd.lifeos` (bei Bedarf ändern, dann auch die App Group unten und in beiden Swift-Dateien).
-3. **Widget-Target anlegen:** File → New → Target → **Widget Extension**
-   - Product Name: `LifeOSWidget`
-   - Haken **aus** bei „Include Live Activity“, „Include Control“ und „Include Configuration App Intent“
-   - „Activate scheme?“ → Activate
-4. **Widget-Quellen übernehmen:**
-   ```bash
-   ./ios/install-widget.sh
-   ```
-5. **App Group** für **beide** Targets (`App` und `LifeOSWidgetExtension`):
-   Signing & Capabilities → „+ Capability“ → App Groups → `group.de.marvmd.lifeos` anhaken bzw. anlegen.
-6. **Mindestversion:** Target `LifeOSWidgetExtension` → General → Minimum Deployments **iOS 17.0**.
-7. Scheme `App` wählen, iPhone anschließen, **Run (⌘R)**.
-8. In der App unter Einstellungen mit dem daheim-Login anmelden. Danach steht dort „Widget · Verbunden“.
+2. **Signing:** Team, App Group `group.de.marvmd.lifeos` und das Widget-Target `LifeOSWidgetExtension`
+   (iOS 17, Quellen direkt aus `WidgetSources/`) sind im Projekt bereits eingetragen. Beim ersten Build aufs Gerät
+   legt Xcode die Profile automatisch an. Wer Bundle-ID oder Team ändert, passt auch die App Group in den beiden
+   `.entitlements`-Dateien und in beiden Swift-Dateien an.
+3. Scheme `App` wählen, iPhone anschließen, **Run (⌘R)**.
+4. In der App unter Einstellungen mit dem daheim-Login anmelden. Danach steht dort „Widget · Verbunden“.
    Homescreen lange drücken → „+“ → LifeOS → Größe wählen.
 
-Der Swift-Code ist ohne Xcode entstanden und noch nicht kompiliert. Falls der erste Build Fehler meldet:
-Claude Code auf dem Mac damit beauftragen, die Meldungen sind meist schnell behoben.
+App und Widget bauen fehlerfrei (Xcode 27.2, Simulator).
 
 ## Nach Änderungen an der Web-App
 

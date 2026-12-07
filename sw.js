@@ -1,5 +1,5 @@
 // LifeOS Service Worker — Offline-Betrieb
-const CACHE = 'lifeos-v11-native';
+const CACHE = 'lifeos-v12-native';
 const ASSETS = [
   './',
   './index.html',
